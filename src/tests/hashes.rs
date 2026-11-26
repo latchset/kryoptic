@@ -242,6 +242,8 @@ fn test_hashes_digest_key_short_protected() {
         TestToken::initialized("test_hashes_digest_key_short_protected", None);
     let session = testtokn.get_session(false);
 
+    testtokn.login();
+
     let mut mechanism = CK_MECHANISM {
         mechanism: CKM_SHA256,
         pParameter: std::ptr::null_mut(),
@@ -312,6 +314,8 @@ fn test_hashes_digest_key_legacy_policy() {
     );
     let session = testtokn.get_session(false);
 
+    testtokn.login();
+
     let mut mechanism = CK_MECHANISM {
         mechanism: CKM_SHA256,
         pParameter: std::ptr::null_mut(),
@@ -350,6 +354,8 @@ fn test_hashes_digest_key_disabled_policy() {
         config::SimpleKdfPolicy::Disabled,
     );
     let session = testtokn.get_session(false);
+
+    testtokn.login();
 
     let mut mechanism = CK_MECHANISM {
         mechanism: CKM_SHA256,
