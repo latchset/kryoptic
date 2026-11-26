@@ -23,6 +23,7 @@ fn test_concatenate_kdf_token() {
 fn test_concatenate_kdf_session() {
     let mut testtokn = TestToken::initialized("concatente_kdf_session", None);
     let session = testtokn.get_session(false);
+    testtokn.login();
 
     test_concatenate_kdf(session, false);
     testtokn.finalize();
@@ -345,6 +346,7 @@ fn test_concatenate_kdf(session: CK_ULONG, token: bool) {
 fn test_concatenate_kdf_fips() {
     let mut testtokn = TestToken::initialized("concatente_kdf_fips", None);
     let session = testtokn.get_session(false);
+    testtokn.login();
 
     // Import larger keys to satisfy FIPS requirements for generic secret.
     // FIPS wants at least 112 b = 14 B
@@ -554,6 +556,7 @@ fn test_concatenate_kdf_attributes() {
     let mut testtokn =
         TestToken::initialized("concatente_kdf_attributes", None);
     let session = testtokn.get_session(false);
+    testtokn.login();
 
     let base_key = hex::decode("01234567").unwrap();
     let base_key_handle = ret_or_panic!(import_object(
@@ -1345,6 +1348,7 @@ fn test_derive_pub_from_priv_class() {
 fn test_derive_template() {
     let mut testtokn = TestToken::initialized("test_derive_template", None);
     let session = testtokn.get_session(false);
+    testtokn.login();
 
     let base_key = hex::decode("01234567").unwrap();
     let mut enc_true = CK_TRUE;
@@ -1508,6 +1512,8 @@ fn test_simplekdf_strict_short_key_hardening() {
     let mut testtokn =
         TestToken::initialized("test_simplekdf_strict_hardening", None);
     let session = testtokn.get_session(false);
+
+    testtokn.login();
 
     let k16 = ret_or_panic!(generate_key(
         session,
@@ -1893,6 +1899,8 @@ fn test_concatenate_base_and_key_second_key_checks() {
         TestToken::initialized("test_concat_second_key_checks", None);
     let session = testtokn.get_session(false);
 
+    testtokn.login();
+
     let clear_base = ret_or_panic!(import_object(
         session,
         CKO_SECRET_KEY,
@@ -2077,8 +2085,11 @@ fn test_simplekdf_policy_disabled() {
         None,
         config::SimpleKdfPolicy::Disabled,
     );
+
     let slot_id = testtokn.get_slot();
     let session = testtokn.get_session(false);
+
+    testtokn.login();
 
     let mut count: CK_ULONG = 0;
     assert_eq!(
@@ -2164,6 +2175,8 @@ fn test_simplekdf_policy_legacy() {
         config::SimpleKdfPolicy::Legacy,
     );
     let session = testtokn.get_session(false);
+
+    testtokn.login();
 
     let key = ret_or_panic!(generate_key(
         session,
