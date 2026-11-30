@@ -1133,3 +1133,74 @@ fn test_rsa_pss_salt_length_range() {
 
     testtokn.finalize();
 }
+
+/// Plaintext longer than the padding allows (k - 2 * hLen - 2 for OAEP,
+/// k - 11 for PKCS#1 v1.5) is CKR_DATA_LEN_RANGE, not CKR_DEVICE_ERROR from
+/// the OpenSSL encryption failure, like it already is for signatures.
+#[test]
+#[parallel]
+fn test_rsa_encrypt_data_len_range() {
+    let mut testtokn =
+        TestToken::initialized("test_rsa_encrypt_data_len_range", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let (hpub, hpri) = ret_or_panic!(generate_key_pair(
+        session,
+        CKM_RSA_PKCS_KEY_PAIR_GEN,
+        &[(CKA_MODULUS_BITS, 2048)],
+        &[],
+        &[(CKA_TOKEN, false), (CKA_ENCRYPT, true)],
+        &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_RSA),],
+        &[],
+        &[
+            (CKA_TOKEN, false),
+            (CKA_SENSITIVE, true),
+            (CKA_DECRYPT, true),
+        ],
+    ));
+
+    /* OAEP with SHA-256 on a 2048 bit key: 256 - 2 * 32 - 2 = 190 */
+    let params = CK_RSA_PKCS_OAEP_PARAMS {
+        hashAlg: CKM_SHA256,
+        mgf: CKG_MGF1_SHA256,
+        source: CKZ_DATA_SPECIFIED,
+        pSourceData: std::ptr::null_mut(),
+        ulSourceDataLen: 0,
+    };
+    let mechanism: CK_MECHANISM = CK_MECHANISM {
+        mechanism: CKM_RSA_PKCS_OAEP,
+        pParameter: &params as *const _ as CK_VOID_PTR,
+        ulParameterLen: sizeof!(CK_RSA_PKCS_OAEP_PARAMS),
+    };
+    let data = [0x41u8; 191];
+    let enc = ret_or_panic!(encrypt(session, hpub, &data[..190], &mechanism));
+    let dec = ret_or_panic!(decrypt(session, hpri, &enc, &mechanism));
+    assert_eq!(dec, &data[..190]);
+    err_or_panic!(
+        encrypt(session, hpub, &data, &mechanism),
+        CKR_DATA_LEN_RANGE
+    );
+
+    /* the failed operation is terminated, a new one can be started */
+    ret_or_panic!(encrypt(session, hpub, &data[..190], &mechanism));
+
+    /* Classic PKCS#1 v1.5 encryption is denied in FIPS mode:
+     * 256 - 11 = 245 */
+    #[cfg(not(feature = "fips"))]
+    {
+        let mechanism: CK_MECHANISM = CK_MECHANISM {
+            mechanism: CKM_RSA_PKCS,
+            pParameter: std::ptr::null_mut(),
+            ulParameterLen: 0,
+        };
+        let data = [0x41u8; 246];
+        ret_or_panic!(encrypt(session, hpub, &data[..245], &mechanism));
+        err_or_panic!(
+            encrypt(session, hpub, &data, &mechanism),
+            CKR_DATA_LEN_RANGE
+        );
+    }
+
+    testtokn.finalize();
+}

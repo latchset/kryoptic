@@ -602,6 +602,10 @@ impl Encryption for RsaPKCSOperation {
         self.fips_approval.clear();
 
         let len = if let Some(ctx) = &mut self.encctx {
+            if plain.len() > self.max_input {
+                self.state = OpIntState::Finalized;
+                return Err(CKR_DATA_LEN_RANGE)?;
+            }
             let outlen = ctx.encrypt(plain, None)?;
             if cipher.len() == 0 {
                 return Ok(outlen);
