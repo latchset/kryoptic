@@ -577,3 +577,62 @@ fn test_ec_generate_keypair_unsupported_curves() {
 
     testtokn.finalize();
 }
+
+#[test]
+#[parallel]
+fn test_create_ec_public_key_invalid_point() {
+    let mut testtokn =
+        TestToken::initialized("test_create_ec_public_key_invalid_point", None);
+    let session = testtokn.get_session(true);
+
+    /* login */
+    testtokn.login();
+
+    let params = asn1::write_single(&oid::EC_SECP256R1).unwrap();
+    let (hpub, _) = ret_or_panic!(generate_key_pair(
+        session,
+        CKM_EC_KEY_PAIR_GEN,
+        &[],
+        &[(CKA_EC_PARAMS, &params)],
+        &[],
+        &[],
+        &[],
+        &[],
+    ));
+    /* DER encoded OCTET STRING with an uncompressed point */
+    let point = ret_or_panic!(extract_value(session, hpub, CKA_EC_POINT));
+    assert_eq!(point.len(), 67);
+
+    let create = |point: &[u8]| {
+        import_object(
+            session,
+            CKO_PUBLIC_KEY,
+            &[(CKA_KEY_TYPE, CKK_EC)],
+            &[(CKA_EC_PARAMS, &params), (CKA_EC_POINT, point)],
+            &[(CKA_VERIFY, true)],
+        )
+    };
+
+    let _ = ret_or_panic!(create(&point));
+
+    /* the attribute value is not a DER OCTET STRING */
+    err_or_panic!(create(&[]), CKR_ATTRIBUTE_VALUE_INVALID);
+    err_or_panic!(create(&[0x04]), CKR_ATTRIBUTE_VALUE_INVALID);
+    /* raw point without the OCTET STRING header */
+    err_or_panic!(create(&point[2..]), CKR_ATTRIBUTE_VALUE_INVALID);
+    /* truncated */
+    err_or_panic!(
+        create(&point[..point.len() - 1]),
+        CKR_ATTRIBUTE_VALUE_INVALID
+    );
+    /* the length claims more data than there is, and less */
+    let mut bad = point.clone();
+    bad[1] += 1;
+    err_or_panic!(create(&bad), CKR_ATTRIBUTE_VALUE_INVALID);
+    bad[1] -= 2;
+    err_or_panic!(create(&bad), CKR_ATTRIBUTE_VALUE_INVALID);
+    /* valid OCTET STRING, but not a point of the curve size */
+    err_or_panic!(create(&[0x04, 0x01, 0x00]), CKR_ATTRIBUTE_VALUE_INVALID);
+
+    testtokn.finalize();
+}
