@@ -1065,3 +1065,71 @@ fn test_rsa_keygen_invalid_public_exponent() {
 
     testtokn.finalize();
 }
+
+/// The salt length of an RSA-PSS mechanism cannot exceed
+/// emLen - hLen - 2 (RFC 8017 section 9.1.1), which is 222 for a 2048 bit key
+/// and SHA-256. A longer salt is a bad mechanism parameter and must be
+/// refused when the operation is initialized, for signing and verification,
+/// instead of failing later with CKR_DEVICE_ERROR or CKR_GENERAL_ERROR.
+#[test]
+#[parallel]
+fn test_rsa_pss_salt_length_range() {
+    let mut testtokn =
+        TestToken::initialized("test_rsa_pss_salt_length_range", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let (hpub, hpri) = ret_or_panic!(generate_key_pair(
+        session,
+        CKM_RSA_PKCS_KEY_PAIR_GEN,
+        &[(CKA_MODULUS_BITS, 2048)],
+        &[],
+        &[(CKA_TOKEN, false), (CKA_VERIFY, true)],
+        &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_RSA),],
+        &[],
+        &[(CKA_TOKEN, false), (CKA_SENSITIVE, true), (CKA_SIGN, true)],
+    ));
+
+    for mech in [CKM_RSA_PKCS_PSS, CKM_SHA256_RSA_PKCS_PSS] {
+        let mut params = CK_RSA_PKCS_PSS_PARAMS {
+            hashAlg: CKM_SHA256,
+            mgf: CKG_MGF1_SHA256,
+            sLen: 222,
+        };
+        /* CKM_RSA_PKCS_PSS signs a digest, the other one hashes the data */
+        let data = [0x42u8; 32];
+
+        /* the largest salt is still usable */
+        let mechanism = CK_MECHANISM {
+            mechanism: mech,
+            pParameter: void_ptr!(&params),
+            ulParameterLen: sizeof!(CK_RSA_PKCS_PSS_PARAMS),
+        };
+        let sig = ret_or_panic!(sig_gen(session, hpri, &data, &mechanism));
+        assert_eq!(
+            sig_verify(session, hpub, &data, sig.as_slice(), &mechanism),
+            CKR_OK
+        );
+
+        for slen in [223, 0x8000_0000, 0xffff_ffff, CK_ULONG::MAX] {
+            params.sLen = slen;
+            let mut mechanism = CK_MECHANISM {
+                mechanism: mech,
+                pParameter: void_ptr!(&params),
+                ulParameterLen: sizeof!(CK_RSA_PKCS_PSS_PARAMS),
+            };
+            assert_eq!(
+                fn_sign_init(session, &mut mechanism, hpri),
+                CKR_MECHANISM_PARAM_INVALID,
+                "sign init, mechanism {mech:#x} sLen {slen}"
+            );
+            assert_eq!(
+                fn_verify_init(session, &mut mechanism, hpub),
+                CKR_MECHANISM_PARAM_INVALID,
+                "verify init, mechanism {mech:#x} sLen {slen}"
+            );
+        }
+    }
+
+    testtokn.finalize();
+}
