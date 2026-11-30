@@ -143,6 +143,13 @@ impl Derive for ECDHOperation {
         }
         self.state = OpIntState::Finalized;
 
+        /* privkey_from_object() imports any private key OpenSSL knows,
+         * including Ed25519 and RSA keys that cannot derive */
+        let key_type = key.get_attr_as_ulong(CKA_KEY_TYPE)?;
+        if key_type != CKK_EC && key_type != CKK_EC_MONTGOMERY {
+            return Err(CKR_KEY_TYPE_INCONSISTENT)?;
+        }
+
         let mut pkey = privkey_from_object(key)?;
         let mut ecdh = EcdhDerive::new(osslctx(), &mut pkey)?;
 

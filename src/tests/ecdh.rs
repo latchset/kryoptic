@@ -861,3 +861,72 @@ fn test_ecc_derive_sensitivity_rules() {
 
     testtokn.finalize();
 }
+
+#[test]
+#[parallel]
+#[cfg(feature = "eddsa")]
+fn test_ecdh_derive_wrong_base_key_type() {
+    let mut testtokn =
+        TestToken::initialized("test_ecdh_derive_wrong_base_key_type", None);
+    let session = testtokn.get_session(true);
+
+    /* login */
+    testtokn.login();
+
+    /* An Ed25519 or Ed448 key is not usable for ECDH even if it is allowed
+     * to derive */
+    let mut peer_point = hex::decode(
+        "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+    )
+    .expect("Failed to decode peer point");
+    let mut params = CK_ECDH1_DERIVE_PARAMS {
+        kdf: CKD_NULL,
+        ulSharedDataLen: 0,
+        pSharedData: std::ptr::null_mut(),
+        ulPublicDataLen: peer_point.len() as CK_ULONG,
+        pPublicData: peer_point.as_mut_ptr(),
+    };
+    let derive_template = make_attr_template(
+        &[
+            (CKA_CLASS, CKO_SECRET_KEY),
+            (CKA_KEY_TYPE, CKK_GENERIC_SECRET),
+            (CKA_VALUE_LEN, 32),
+        ],
+        &[],
+        &[(CKA_SENSITIVE, false), (CKA_EXTRACTABLE, true)],
+    );
+
+    for curve in [kasn1::oid::ED25519_OID, kasn1::oid::ED448_OID] {
+        let ec_params = asn1::write_single(&curve).unwrap();
+        let (_, handle) = ret_or_panic!(generate_key_pair(
+            session,
+            CKM_EC_EDWARDS_KEY_PAIR_GEN,
+            &[],
+            &[(CKA_EC_PARAMS, &ec_params)],
+            &[],
+            &[],
+            &[],
+            &[(CKA_DERIVE, true)],
+        ));
+
+        for mech in [CKM_ECDH1_DERIVE, CKM_ECDH1_COFACTOR_DERIVE] {
+            let mut mechanism: CK_MECHANISM = CK_MECHANISM {
+                mechanism: mech,
+                pParameter: &mut params as *mut _ as CK_VOID_PTR,
+                ulParameterLen: sizeof!(CK_ECDH1_DERIVE_PARAMS),
+            };
+            let mut s_handle = CK_INVALID_HANDLE;
+            let ret = fn_derive_key(
+                session,
+                &mut mechanism,
+                handle,
+                derive_template.as_ptr() as *mut _,
+                derive_template.len() as CK_ULONG,
+                &mut s_handle,
+            );
+            assert_eq!(ret, CKR_KEY_TYPE_INCONSISTENT);
+        }
+    }
+
+    testtokn.finalize();
+}
