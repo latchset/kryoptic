@@ -221,7 +221,7 @@ pub fn check_ec_point_from_obj(
     match oid {
         &EC_SECP256R1 | &EC_SECP384R1 | &EC_SECP521R1 => {
             octet = asn1::parse_single::<&[u8]>(point)
-                .map_err(|_| CKR_DEVICE_ERROR)?;
+                .map_err(|_| CKR_ATTRIBUTE_VALUE_INVALID)?;
             compat = false;
         }
         &ED25519_OID | &ED448_OID | &X25519_OID | &X448_OID => {
@@ -236,8 +236,8 @@ pub fn check_ec_point_from_obj(
     }
     if compat && octet.len() == size + 2 {
         /* Compatibility with applications that use DER encoding */
-        let raw =
-            asn1::parse_single::<&[u8]>(octet).map_err(|_| CKR_DEVICE_ERROR)?;
+        let raw = asn1::parse_single::<&[u8]>(octet)
+            .map_err(|_| CKR_ATTRIBUTE_VALUE_INVALID)?;
         key.set_attr(Attribute::from_bytes(CKA_EC_POINT, raw.to_vec()))
             .map_err(|e| Error::ck_rv_from_error(CKR_GENERAL_ERROR, e))?;
         return Ok(());

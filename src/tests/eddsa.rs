@@ -835,3 +835,49 @@ fn test_eddsa_invalid_params() {
 
     testtokn.finalize();
 }
+
+#[test]
+#[parallel]
+fn test_create_eddsa_public_key_invalid_point() {
+    let mut testtokn = TestToken::initialized(
+        "test_create_eddsa_public_key_invalid_point",
+        None,
+    );
+    let session = testtokn.get_session(true);
+
+    /* login */
+    testtokn.login();
+
+    let params = asn1::write_single(&oid::ED25519_OID).unwrap();
+    let point = hex::decode(
+        "dfc9425e4f968f7f0c29f0259cf5f9aed6851c2bb4ad8bfb860cfee0ab248292",
+    )
+    .expect("Failed to decode hex point");
+
+    let create = |point: &[u8]| {
+        import_object(
+            session,
+            CKO_PUBLIC_KEY,
+            &[(CKA_KEY_TYPE, CKK_EC_EDWARDS)],
+            &[(CKA_EC_PARAMS, &params), (CKA_EC_POINT, point)],
+            &[(CKA_VERIFY, true)],
+        )
+    };
+
+    /* the raw point, and the same point in a DER OCTET STRING */
+    let _ = ret_or_panic!(create(&point));
+    let der = asn1::write_single(&point.as_slice()).unwrap();
+    assert_eq!(der.len(), point.len() + 2);
+    let _ = ret_or_panic!(create(&der));
+
+    /* wrong sizes */
+    err_or_panic!(create(&[]), CKR_ATTRIBUTE_VALUE_INVALID);
+    err_or_panic!(create(&point[1..]), CKR_ATTRIBUTE_VALUE_INVALID);
+    /* the size of a DER encoded point, but not a valid OCTET STRING */
+    err_or_panic!(create(&[0xffu8; 34]), CKR_ATTRIBUTE_VALUE_INVALID);
+    let mut bad = der.clone();
+    bad[1] += 1;
+    err_or_panic!(create(&bad), CKR_ATTRIBUTE_VALUE_INVALID);
+
+    testtokn.finalize();
+}
