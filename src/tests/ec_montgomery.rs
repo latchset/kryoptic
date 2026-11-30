@@ -671,3 +671,137 @@ fn test_montgomery_public_key_info() {
 
     testtokn.finalize();
 }
+
+/* Derive a 32 byte key from the base key and a raw peer public value */
+fn montgomery_derive_rv(
+    session: CK_SESSION_HANDLE,
+    base: CK_OBJECT_HANDLE,
+    peer: &[u8],
+) -> CK_RV {
+    let mut peer = peer.to_vec();
+    let mut params = CK_ECDH1_DERIVE_PARAMS {
+        kdf: CKD_NULL,
+        ulSharedDataLen: 0,
+        pSharedData: std::ptr::null_mut(),
+        ulPublicDataLen: peer.len() as CK_ULONG,
+        pPublicData: peer.as_mut_ptr(),
+    };
+    let mut mechanism: CK_MECHANISM = CK_MECHANISM {
+        mechanism: CKM_ECDH1_DERIVE,
+        pParameter: &mut params as *mut _ as CK_VOID_PTR,
+        ulParameterLen: sizeof!(CK_ECDH1_DERIVE_PARAMS),
+    };
+    let derive_template = make_attr_template(
+        &[
+            (CKA_CLASS, CKO_SECRET_KEY),
+            (CKA_KEY_TYPE, CKK_GENERIC_SECRET),
+            (CKA_VALUE_LEN, 32),
+        ],
+        &[],
+        &[(CKA_SENSITIVE, false), (CKA_EXTRACTABLE, true)],
+    );
+
+    let mut s_handle = CK_INVALID_HANDLE;
+    fn_derive_key(
+        session,
+        &mut mechanism,
+        base,
+        derive_template.as_ptr() as *mut _,
+        derive_template.len() as CK_ULONG,
+        &mut s_handle,
+    )
+}
+
+/* The peer values that make X25519 and X448 produce an all zero shared
+ * secret, see https://datatracker.ietf.org/doc/html/rfc7748#section-6.1 */
+#[test]
+#[parallel]
+fn test_ec_montgomery_derive_low_order_peer() {
+    let mut testtokn = TestToken::initialized(
+        "test_ec_montgomery_derive_low_order_peer",
+        None,
+    );
+    let session = testtokn.get_session(true);
+
+    /* login */
+    testtokn.login();
+
+    /* RFC 7748 6.1 key pairs, the peer points are Bob's */
+    let x25519_params = hex::decode("130a63757276653235353139").unwrap();
+    let x25519_key = hex::decode(
+        "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+    )
+    .unwrap();
+    let x25519_good_peer = hex::decode(
+        "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+    )
+    .unwrap();
+    let x448_params = hex::decode("13086375727665343438").unwrap();
+    let x448_key = hex::decode(concat!(
+        "9a8f4925d1519f5775cf46b04b5800d4ee9ee8bae8bc5565d498c28dd9c9ba",
+        "f574a9419744897391006382a6f127ab1d9ac2d8c0a598726b"
+    ))
+    .unwrap();
+    let x448_good_peer = hex::decode(concat!(
+        "3eb7a829b0cd20f5bcfc0b599b6feccf6da4627107bdb0d4f345b43027d8b97",
+        "2fc3e34fb4232a13ca706dcb57aec3dae07bdc1c67bf33609"
+    ))
+    .unwrap();
+
+    /* zero, one, the two points of order 8, p - 1 */
+    let x25519_low_order = [
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+        "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    ];
+    /* zero, one, p - 1 */
+    let mut x448_one = vec![0u8; 56];
+    x448_one[0] = 1;
+    let mut x448_pm1 = vec![0xffu8; 56];
+    x448_pm1[0] = 0xfe;
+    x448_pm1[28] = 0xfe;
+    let x448_low_order = [vec![0u8; 56], x448_one, x448_pm1];
+
+    for (params, key, good_peer, low_order) in [
+        (
+            x25519_params,
+            x25519_key,
+            x25519_good_peer,
+            x25519_low_order
+                .iter()
+                .map(|p| hex::decode(p).unwrap())
+                .collect::<Vec<_>>(),
+        ),
+        (
+            x448_params,
+            x448_key,
+            x448_good_peer,
+            x448_low_order.to_vec(),
+        ),
+    ] {
+        let handle = ret_or_panic!(import_object(
+            session,
+            CKO_PRIVATE_KEY,
+            &[(CKA_KEY_TYPE, CKK_EC_MONTGOMERY)],
+            &[(CKA_VALUE, &key), (CKA_EC_PARAMS, &params)],
+            &[(CKA_DERIVE, true)],
+        ));
+
+        assert_eq!(montgomery_derive_rv(session, handle, &good_peer), CKR_OK);
+        for peer in low_order {
+            assert_eq!(
+                montgomery_derive_rv(session, handle, &peer),
+                CKR_PUBLIC_KEY_INVALID
+            );
+        }
+        /* a peer of the wrong size is also an invalid public key */
+        assert_eq!(
+            montgomery_derive_rv(session, handle, &good_peer[1..]),
+            CKR_PUBLIC_KEY_INVALID
+        );
+    }
+
+    testtokn.finalize();
+}

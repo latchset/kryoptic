@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::mechanism::{Derive, MechOperation, Mechanisms};
 use crate::misc::{bytes_to_vec, common_derive_key_object, SecVec};
 use crate::object::{Object, ObjectFactories};
@@ -17,6 +17,7 @@ use crate::session::OpIntState;
 
 use ossl::derive::{EcdhDerive, OneStepKdfDerive, X963KdfDerive};
 use ossl::digest::DigestAlg;
+use ossl::ErrorKind;
 
 /// Maps a PKCS#11 EC KDF type (`CK_EC_KDF_TYPE`) to the corresponding
 /// ossl DigestAlg
@@ -206,7 +207,23 @@ impl Derive for ECDHOperation {
             .map_err(|_| CKR_PUBLIC_KEY_INVALID)?;
 
         let mut secret = SecVec::sized(raw_max);
-        let outlen = ecdh.derive(&mut peer, &mut secret)?;
+        let outlen = ecdh.derive(&mut peer, &mut secret).map_err(|e| {
+            /* A plain ECDH derivation sets no parameters, imports the peer
+             * with the type of the key and has an output buffer of the key
+             * size. With X25519 and X448 the only failure left is the one
+             * of ossl_ecx_compute_key(), which refuses an all zero shared
+             * secret and that is caused only by a low order peer value
+             * (RFC 7748 6.1). The cofactor mechanism is not included, as
+             * OpenSSL fails it on these keys before looking at the peer. */
+            if key_type == CKK_EC_MONTGOMERY
+                && self.mech == CKM_ECDH1_DERIVE
+                && e.kind() == ErrorKind::OsslError
+            {
+                Error::ck_rv(CKR_PUBLIC_KEY_INVALID)
+            } else {
+                Error::from(e)
+            }
+        })?;
         secret.reduce(outlen)?;
 
         if self.kdf == CKD_NULL {
