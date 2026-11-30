@@ -241,6 +241,19 @@ impl RsaPKCSOperation {
         }
     }
 
+    /// Helper to check a big endian public exponent, OpenSSL only generates
+    /// keys for exponents that are odd and greater than 1.
+    fn valid_exponent(exponent: &[u8]) -> bool {
+        let start = exponent
+            .iter()
+            .position(|&b| b != 0)
+            .unwrap_or(exponent.len());
+        match &exponent[start..] {
+            [] | [1] => false,
+            [.., last] => last & 1 == 1,
+        }
+    }
+
     /// Helper to get and validate the RSA key size from an `Object`.
     fn get_key_size(key: &Object, info: &CK_MECHANISM_INFO) -> Result<usize> {
         let modulus = key.get_attr_as_bytes(CKA_MODULUS)?;
@@ -428,7 +441,10 @@ impl RsaPKCSOperation {
         pubkey: &mut Object,
         privkey: &mut Object,
     ) -> Result<()> {
-        if bits < MIN_RSA_SIZE_BITS || bits > MAX_RSA_SIZE_BITS {
+        if bits < MIN_RSA_SIZE_BITS
+            || bits > MAX_RSA_SIZE_BITS
+            || !Self::valid_exponent(&exponent)
+        {
             return Err(CKR_ATTRIBUTE_VALUE_INVALID)?;
         }
 

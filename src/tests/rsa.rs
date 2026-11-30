@@ -997,3 +997,71 @@ fn test_rsa_decrypt_buffer_too_small_reports_required_len() {
 
     testtokn.finalize();
 }
+
+/// A CKA_PUBLIC_EXPONENT that OpenSSL cannot generate a key for (empty, even
+/// or smaller than 3) is an invalid attribute value in the public key
+/// template, it must not surface as CKR_DEVICE_ERROR.
+#[test]
+#[parallel]
+fn test_rsa_keygen_invalid_public_exponent() {
+    let mut testtokn =
+        TestToken::initialized("test_rsa_keygen_invalid_public_exponent", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let invalid: [&[u8]; 7] = [
+        &[],
+        &[0x00],
+        &[0x01],
+        &[0x02],
+        &[0x04],
+        &[0x00, 0x00, 0x01],
+        &[0x01, 0x00],
+    ];
+    for exponent in invalid {
+        err_or_panic!(
+            generate_key_pair(
+                session,
+                CKM_RSA_PKCS_KEY_PAIR_GEN,
+                &[(CKA_MODULUS_BITS, 2048)],
+                &[(CKA_PUBLIC_EXPONENT, exponent)],
+                &[(CKA_TOKEN, false)],
+                &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_RSA)],
+                &[],
+                &[(CKA_TOKEN, false)],
+            ),
+            CKR_ATTRIBUTE_VALUE_INVALID
+        );
+    }
+
+    /* Valid exponents are still accepted, including one that has a leading
+     * zero byte. */
+    let valid: [&[u8]; 2] = [&[0x01, 0x00, 0x01], &[0x00, 0x01, 0x00, 0x01]];
+    for exponent in valid {
+        ret_or_panic!(generate_key_pair(
+            session,
+            CKM_RSA_PKCS_KEY_PAIR_GEN,
+            &[(CKA_MODULUS_BITS, 2048)],
+            &[(CKA_PUBLIC_EXPONENT, exponent)],
+            &[(CKA_TOKEN, false)],
+            &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_RSA)],
+            &[],
+            &[(CKA_TOKEN, false)],
+        ));
+    }
+
+    /* The smallest valid exponent, not allowed in FIPS mode. */
+    #[cfg(not(feature = "fips"))]
+    ret_or_panic!(generate_key_pair(
+        session,
+        CKM_RSA_PKCS_KEY_PAIR_GEN,
+        &[(CKA_MODULUS_BITS, 2048)],
+        &[(CKA_PUBLIC_EXPONENT, &[0x03])],
+        &[(CKA_TOKEN, false)],
+        &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_RSA)],
+        &[],
+        &[(CKA_TOKEN, false)],
+    ));
+
+    testtokn.finalize();
+}
