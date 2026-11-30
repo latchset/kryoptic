@@ -49,16 +49,19 @@ fn parse_params(
     let params = mech.get_parameters::<CK_EDDSA_PARAMS>()?;
     let ctx = match params.ulContextDataLen {
         0 => None,
-        _ => Some(bytes_to_vec(
+        /* RFC 8032 limits the context to 255 octets */
+        1..=255 => Some(bytes_to_vec(
             params.pContextData,
             params.ulContextDataLen as usize,
         )),
+        _ => return Err(CKR_MECHANISM_PARAM_INVALID)?,
     };
     if outlen == OUTLEN_ED25519 {
         if params.phFlag == CK_TRUE {
             return Ok((SigAlg::Ed25519ph, ctx));
         } else {
-            if cfg!(feature = "fips") {
+            /* Ed25519ctx needs a non-empty context (RFC 8032 5.1) */
+            if cfg!(feature = "fips") || ctx.is_none() {
                 return Err(CKR_MECHANISM_PARAM_INVALID)?;
             } else {
                 return Ok((SigAlg::Ed25519ctx, ctx));
