@@ -1995,7 +1995,7 @@ impl Clone for EvpPkey {
         let res = unsafe { EVP_PKEY_up_ref(self.ptr) };
         if res != 1 {
             trace_ossl!("EVP_PKEY_up_ref()");
-            panic!("EVP_PKEY_up_ref failed");
+            std::process::abort();
         }
         EvpPkey { ptr: self.ptr }
     }
