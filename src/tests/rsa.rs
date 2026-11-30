@@ -1204,3 +1204,49 @@ fn test_rsa_encrypt_data_len_range() {
 
     testtokn.finalize();
 }
+
+/// C_Encrypt and C_Decrypt with a NULL output buffer ask for the size of the
+/// result. A raw RSA operation always produces k bytes, but the query used to
+/// fail with CKR_GENERAL_ERROR for CKM_RSA_X_509, so callers that size their
+/// buffer first, as PKCS#11 expects, could not use the mechanism at all.
+#[cfg(all(feature = "dynamic", not(feature = "fips")))]
+#[test]
+#[parallel]
+fn test_rsa_x509_length_query() {
+    let mut testtokn =
+        TestToken::initialized("test_rsa_x509_length_query", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let (hpub, hpri) = ret_or_panic!(generate_key_pair(
+        session,
+        CKM_RSA_PKCS_KEY_PAIR_GEN,
+        &[(CKA_MODULUS_BITS, 2048)],
+        &[],
+        &[(CKA_TOKEN, false), (CKA_ENCRYPT, true)],
+        &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_RSA),],
+        &[],
+        &[
+            (CKA_TOKEN, false),
+            (CKA_SENSITIVE, true),
+            (CKA_DECRYPT, true),
+        ],
+    ));
+
+    let mechanism: CK_MECHANISM = CK_MECHANISM {
+        mechanism: CKM_RSA_X_509,
+        pParameter: std::ptr::null_mut(),
+        ulParameterLen: 0,
+    };
+
+    /* The test helpers query the length first. Raw RSA takes a full modulus
+     * long input, with a leading zero byte it is smaller than the modulus. */
+    let mut data = [0x41u8; 256];
+    data[0] = 0;
+    let enc = ret_or_panic!(encrypt(session, hpub, &data, &mechanism));
+    assert_eq!(enc.len(), 256);
+    let dec = ret_or_panic!(decrypt(session, hpri, &enc, &mechanism));
+    assert_eq!(dec, data);
+
+    testtokn.finalize();
+}
