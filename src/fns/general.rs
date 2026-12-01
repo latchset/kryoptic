@@ -8,7 +8,7 @@
 
 use std::ffi::{c_char, CStr};
 
-use crate::config::Config;
+use crate::config::{Config, SimpleKdfPolicy};
 use crate::error::Result;
 use crate::log_debug;
 use crate::pkcs11::*;
@@ -18,8 +18,9 @@ use crate::STATE;
 #[inline(always)]
 fn initialize(init_args: CK_VOID_PTR) -> Result<()> {
     let mut conf = crate::CONFIG.wlock()?;
+    let mut custom_args = false;
 
-    /* Before loading the default config see if there is a cutsom config
+    /* Before loading the default config see if there is a custom config
      * provided via reserved arg pointer */
     if !init_args.is_null() {
         let args = unsafe {
@@ -34,14 +35,20 @@ fn initialize(init_args: CK_VOID_PTR) -> Result<()> {
                 Err(_) => return Err(CKR_ARGUMENTS_BAD)?,
             };
             conf.from_init_args(init_arg)?;
+            custom_args = true;
         }
     }
 
     if conf.slots.is_empty() {
-        match Config::default_config() {
-            Ok(defconf) => *conf = defconf,
+        let mut defconf = match Config::default_config() {
+            Ok(defconf) => defconf,
             Err(_) => return Err(CKR_TOKEN_NOT_PRESENT)?,
+        };
+        if custom_args {
+            defconf.ec_point_encoding = conf.ec_point_encoding;
+            defconf.simple_kdf_policy = conf.simple_kdf_policy;
         }
+        *conf = defconf;
     }
 
     conf.load_env_vars_overrides();
@@ -58,10 +65,12 @@ fn initialize(init_args: CK_VOID_PTR) -> Result<()> {
     /* create slots for any new slot specified in the configuration
      * that has not been created yet, new slots can be added via
      * init args so we check this every time */
+    let simple_kdf_policy = conf.simple_kdf_policy;
+    SimpleKdfPolicy::set_active(simple_kdf_policy);
     for slot in &conf.slots {
         let slotnum =
             CK_SLOT_ID::try_from(slot.slot).map_err(|_| CKR_GENERAL_ERROR)?;
-        match Slot::new(slot) {
+        match Slot::new(slot, simple_kdf_policy) {
             Ok(s) => match wstate.add_slot(slotnum, s) {
                 Ok(_) => (),
                 Err(e) => {
@@ -101,6 +110,7 @@ pub extern "C" fn fn_initialize(init_args: CK_VOID_PTR) -> CK_RV {
 fn finalize(_reserved: CK_VOID_PTR) -> Result<()> {
     let mut conf = crate::CONFIG.wlock()?;
     *conf = Config::new();
+    SimpleKdfPolicy::set_active(conf.simple_kdf_policy);
     let ret = STATE.wlock()?.finalize();
     if ret != CKR_OK {
         return Err(ret)?;

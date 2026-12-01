@@ -8,6 +8,7 @@
 
 use std::sync::RwLockWriteGuard;
 
+use crate::config::SimpleKdfPolicy;
 use crate::error::Result;
 use crate::fns::log_debug;
 use crate::mechanism::Digest;
@@ -15,6 +16,11 @@ use crate::misc::{bytes_to_slice, bytes_to_slice_mut};
 use crate::pkcs11::*;
 use crate::session::Session;
 use crate::STATE;
+
+/// Minimum length (in bytes) of a sensitive or unextractable secret key
+/// accepted by `C_DigestKey` under hardened `SimpleKdfPolicy` modes
+/// (PKCS#11 v3.2 §5.12.4 allows rejecting short keys with `CKR_KEY_SIZE_RANGE`).
+const MIN_PROTECTED_DIGEST_KEY_LEN: usize = 16;
 
 #[cfg(feature = "fips")]
 use crate::{finalize_fips_approval, init_fips_approval};
@@ -219,6 +225,12 @@ fn digest_key(
         _ => return Err(CKR_KEY_INDIGESTIBLE)?,
     };
     let data = key.get_attr_as_bytes(CKA_VALUE)?;
+    if SimpleKdfPolicy::active() != SimpleKdfPolicy::Legacy
+        && (key.is_sensitive() || !key.is_extractable())
+        && data.len() < MIN_PROTECTED_DIGEST_KEY_LEN
+    {
+        return Err(CKR_KEY_SIZE_RANGE)?;
+    }
     operation.digest_update(data)?;
     operation.ok()
 }

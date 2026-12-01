@@ -34,6 +34,14 @@ Kryoptic searches for the configuration file in the following order:
     :   Valid values are **"Bytes"** or **"Der"**. The default is **"Bytes"**.
         This can be overridden at runtime by setting the **KRYOPTIC_EC_POINT_ENCODING** environment variable.
 
+**simple_kdf_policy** = *string*
+:   *(Optional)* Sets the global security policy for legacy simple key derivation mechanisms (`CKM_CONCATENATE_BASE_AND_KEY`, `CKM_CONCATENATE_BASE_AND_DATA`, `CKM_CONCATENATE_DATA_AND_BASE`, `CKM_XOR_BASE_AND_DATA`, `CKM_EXTRACT_KEY_FROM_KEY`) and `C_DigestKey` when operating on sensitive or unextractable secret keys.
+
+    Valid values are:
+    - **"Strict"** *(Default)*: Refuses truncation of sensitive or unextractable keys in concatenation and XOR derivations, refuses `CKM_EXTRACT_KEY_FROM_KEY` outputs shorter than 16 bytes (or the full key length if shorter) as well as extracting from keys derived by another simple KDF, and refuses `C_DigestKey` on sensitive or unextractable keys shorter than 16 bytes.
+    - **"Disabled"**: Does not register the legacy simple KDF mechanisms at all (`CKM_PUB_KEY_FROM_PRIV_KEY` remains available), and refuses `C_DigestKey` on sensitive or unextractable keys shorter than 16 bytes.
+    - **"Legacy"**: Allows legacy PKCS#11 literal behavior without short-derived-key hardening. **WARNING:** This mode is vulnerable to Clulow short-derived-key oracle attacks.
+
 # SLOT CONFIGURATION
 
 Tokens are configured by defining one or more `[[slots]]` sections. In Kryoptic, slots provide independent tokens with their own separate storage. Slots cannot share the same storage.

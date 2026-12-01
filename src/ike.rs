@@ -339,10 +339,12 @@ impl MechOperation for IkePrfOperation {
         if objs.len() != 1 {
             return Err(CKR_GENERAL_ERROR)?;
         }
-        // §6.64.3: hNewKey must be of type CKK_GENERIC_SECRET.
-        if objs[0].get_attr_as_ulong(CKA_KEY_TYPE)? != CKK_GENERIC_SECRET {
-            return Err(CKR_KEY_TYPE_INCONSISTENT)?;
-        }
+        // §6.64.3: hNewKey must be a derivable CKK_GENERIC_SECRET key.
+        objs[0].check_key_ops(
+            CKO_SECRET_KEY,
+            CKK_GENERIC_SECRET,
+            CKA_DERIVE,
+        )?;
         self.new_key = Some(objs[0].get_attr_as_bytes(CKA_VALUE)?.clone());
         Ok(())
     }
@@ -500,12 +502,23 @@ impl MechOperation for Ike1PrfOperation {
         if objs.len() != expected {
             return Err(CKR_GENERAL_ERROR)?;
         }
-        // §6.64.4: hKeygxy must be of type CKK_GENERIC_SECRET.
-        if objs[0].get_attr_as_ulong(CKA_KEY_TYPE)? != CKK_GENERIC_SECRET {
-            return Err(CKR_KEY_TYPE_INCONSISTENT)?;
-        }
+        // §6.64.4: hKeygxy must be a derivable CKK_GENERIC_SECRET key.
+        objs[0].check_key_ops(
+            CKO_SECRET_KEY,
+            CKK_GENERIC_SECRET,
+            CKA_DERIVE,
+        )?;
         self.keygxy = Some(objs[0].get_attr_as_bytes(CKA_VALUE)?.clone());
         if self.handles[1] != CK_INVALID_HANDLE {
+            objs[1].check_key_ops(
+                CKO_SECRET_KEY,
+                CK_UNAVAILABLE_INFORMATION,
+                CKA_DERIVE,
+            )?;
+            let kt = objs[1].get_attr_as_ulong(CKA_KEY_TYPE)?;
+            if kt != CKK_GENERIC_SECRET && kt != prf_key_type(self.prf)? {
+                return Err(CKR_KEY_TYPE_INCONSISTENT)?;
+            }
             self.prev_key = Some(objs[1].get_attr_as_bytes(CKA_VALUE)?.clone());
         }
         Ok(())
@@ -638,10 +651,12 @@ impl MechOperation for Ike1ExtendedOperation {
         if objs.len() != 1 {
             return Err(CKR_GENERAL_ERROR)?;
         }
-        // §6.64.6: hKeygxy must be of type CKK_GENERIC_SECRET.
-        if objs[0].get_attr_as_ulong(CKA_KEY_TYPE)? != CKK_GENERIC_SECRET {
-            return Err(CKR_KEY_TYPE_INCONSISTENT)?;
-        }
+        // §6.64.6: hKeygxy must be a derivable CKK_GENERIC_SECRET key.
+        objs[0].check_key_ops(
+            CKO_SECRET_KEY,
+            CKK_GENERIC_SECRET,
+            CKA_DERIVE,
+        )?;
         self.keygxy = Some(objs[0].get_attr_as_bytes(CKA_VALUE)?.clone());
         Ok(())
     }
@@ -802,6 +817,11 @@ impl MechOperation for Ike2PrfPlusOperation {
         if objs.len() != 1 {
             return Err(CKR_GENERAL_ERROR)?;
         }
+        objs[0].check_key_ops(
+            CKO_SECRET_KEY,
+            CK_UNAVAILABLE_INFORMATION,
+            CKA_DERIVE,
+        )?;
         self.seed_key = Some(objs[0].get_attr_as_bytes(CKA_VALUE)?.clone());
         Ok(())
     }

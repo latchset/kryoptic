@@ -515,6 +515,17 @@ fn set_fips_behavior(slot_id: CK_SLOT_ID, val: config::FipsBehavior) -> CK_RV {
     }
 }
 
+#[cfg(test)]
+fn set_simple_kdf_policy(policy: config::SimpleKdfPolicy) -> CK_RV {
+    let mut conf = match CONFIG.wlock() {
+        Ok(v) => v,
+        Err(e) => return e.rv(),
+    };
+    conf.simple_kdf_policy = policy;
+    config::SimpleKdfPolicy::set_active(policy);
+    CKR_OK
+}
+
 /// Check that the mechanism is allowed by the Key object
 ///
 /// Verifies that the mechanism is listed in the CKA_ALLOWED_MECHANISMS

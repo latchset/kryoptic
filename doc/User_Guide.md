@@ -42,6 +42,7 @@ Kryoptic is typically configured using a TOML file. The main structure consists 
 ### Global Options
 
 * `ec_point_encoding`: Allows setting a global default encoding for `CKA_EC_POINT` attributes, useful for applications that expect DER encoded EC Points. Values can be `Bytes` or `Der` (Default: `Bytes`).
+* `simple_kdf_policy`: Sets the global security policy for legacy simple key derivation mechanisms (`CKM_CONCATENATE_*`, `CKM_XOR_BASE_AND_DATA`, `CKM_EXTRACT_KEY_FROM_KEY`) and `C_DigestKey` on sensitive/unextractable secret keys. Values can be `Strict` (hardened default), `Disabled` (do not register legacy simple KDF mechanisms), or `Legacy` (unhardened PKCS#11 behavior, vulnerable to short-derived-key oracle attacks). (Default: `Strict`).
 
 ### Slot Options (`[[slots]]`)
 

@@ -546,7 +546,11 @@ fn test_nssdb_derive_key() {
         factories: ObjectFactories::new(),
         handles: Handles::new(),
     };
-    register_all(&mut facilities.mechanisms, &mut facilities.factories);
+    register_all(
+        &mut facilities.mechanisms,
+        &mut facilities.factories,
+        config::SimpleKdfPolicy::default(),
+    );
     let mut key_cache = KeysWithCaching::default();
     key_cache.set_key(vec![42u8; 32]);
 

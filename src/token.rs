@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::vec::Vec;
 
 use crate::attribute::CkAttrs;
-use crate::config::ObjectsDedup;
+use crate::config::{ObjectsDedup, SimpleKdfPolicy};
 use crate::defaults;
 use crate::error::Result;
 #[cfg(feature = "fips")]
@@ -121,7 +121,11 @@ impl Token {
     /// Initializes storage based on `dbtype` and `dbargs`, registers all
     /// cryptographic mechanisms and object factories, and attempts to open
     /// the storage to load existing token information.
-    pub fn new(dbtype: &str, dbargs: Option<String>) -> Result<Token> {
+    pub fn new(
+        dbtype: &str,
+        dbargs: Option<String>,
+        simple_kdf_policy: SimpleKdfPolicy,
+    ) -> Result<Token> {
         let mut token: Token = Token {
             info: CK_TOKEN_INFO {
                 label: [b' '; 32],
@@ -159,6 +163,7 @@ impl Token {
         register_all(
             &mut token.facilities.mechanisms,
             &mut token.facilities.factories,
+            simple_kdf_policy,
         );
 
         match token.storage.open() {

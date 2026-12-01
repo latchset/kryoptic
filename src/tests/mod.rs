@@ -56,6 +56,27 @@ struct Slots {
 
 static SLOTS: RwLock<Slots> = RwLock::new(Slots { id: 0 });
 
+#[cfg(any(feature = "hash", feature = "simplekdf"))]
+struct SimpleKdfPolicyGuard {
+    prev: config::SimpleKdfPolicy,
+}
+
+#[cfg(any(feature = "hash", feature = "simplekdf"))]
+impl SimpleKdfPolicyGuard {
+    fn set(policy: config::SimpleKdfPolicy) -> Self {
+        let prev = config::SimpleKdfPolicy::active();
+        assert_eq!(set_simple_kdf_policy(policy), CKR_OK);
+        SimpleKdfPolicyGuard { prev }
+    }
+}
+
+#[cfg(any(feature = "hash", feature = "simplekdf"))]
+impl Drop for SimpleKdfPolicyGuard {
+    fn drop(&mut self) {
+        let _ = set_simple_kdf_policy(self.prev);
+    }
+}
+
 pub fn check_test_slot_busy(slot: CK_SLOT_ID) -> bool {
     let state = match STATE.rlock() {
         Ok(r) => r,
@@ -78,6 +99,7 @@ struct TestToken<'a> {
     session: CK_SESSION_HANDLE,
     session_rw: bool,
     dedup: Option<crate::config::ObjectsDedup>,
+    simple_kdf_policy: crate::config::SimpleKdfPolicy,
 }
 
 impl TestToken<'_> {
@@ -110,6 +132,7 @@ impl TestToken<'_> {
             session: CK_INVALID_HANDLE,
             session_rw: false,
             dedup: None,
+            simple_kdf_policy: crate::config::SimpleKdfPolicy::default(),
         }
     }
 
@@ -119,8 +142,12 @@ impl TestToken<'_> {
         let mut label = TOKEN_LABEL.as_bytes().to_vec();
         label.resize(32, 0x20);
         /* Init a brand new token */
-        let mut token =
-            Token::new(&self.dbtype, Some(self.dbargs.clone())).unwrap();
+        let mut token = Token::new(
+            &self.dbtype,
+            Some(self.dbargs.clone()),
+            self.simple_kdf_policy,
+        )
+        .unwrap();
         token.initialize(&so_pin, &label).unwrap();
         token.login(CKU_SO, &so_pin);
         token.set_pin(CKU_USER, &user_pin, &vec![0u8; 0]).unwrap();
@@ -155,6 +182,7 @@ impl TestToken<'_> {
         dedup: Option<crate::config::ObjectsDedup>,
     ) {
         let mut conf = config::Config::new();
+        conf.simple_kdf_policy = self.simple_kdf_policy;
         let mut slot =
             config::Slot::with_db(&self.dbtype, Some(self.dbargs.clone()));
         slot.slot = u32::try_from(self.get_slot()).unwrap();
@@ -245,13 +273,15 @@ impl TestToken<'_> {
         }
     }
 
-    fn initialized_with_dedup<'a>(
+    fn initialized_with_options<'a>(
         name: &'a str,
         import: Option<&'a str>,
         dedup: Option<crate::config::ObjectsDedup>,
+        simple_kdf_policy: crate::config::SimpleKdfPolicy,
     ) -> TestToken<'a> {
         let mut td = Self::new(String::from(name));
         td.dedup = dedup;
+        td.simple_kdf_policy = simple_kdf_policy;
         td.setup_db(import);
 
         let mut args = Self::make_init_args(Some(td.make_init_string()));
@@ -270,6 +300,27 @@ impl TestToken<'_> {
         );
 
         td
+    }
+
+    fn initialized_with_dedup<'a>(
+        name: &'a str,
+        import: Option<&'a str>,
+        dedup: Option<crate::config::ObjectsDedup>,
+    ) -> TestToken<'a> {
+        Self::initialized_with_options(
+            name,
+            import,
+            dedup,
+            crate::config::SimpleKdfPolicy::default(),
+        )
+    }
+
+    fn initialized_with_simple_kdf_policy<'a>(
+        name: &'a str,
+        import: Option<&'a str>,
+        simple_kdf_policy: crate::config::SimpleKdfPolicy,
+    ) -> TestToken<'a> {
+        Self::initialized_with_options(name, import, None, simple_kdf_policy)
     }
 
     fn initialized<'a>(
