@@ -676,6 +676,7 @@ fn test_montgomery_public_key_info() {
 fn montgomery_derive_rv(
     session: CK_SESSION_HANDLE,
     base: CK_OBJECT_HANDLE,
+    mech: CK_MECHANISM_TYPE,
     peer: &[u8],
 ) -> CK_RV {
     let mut peer = peer.to_vec();
@@ -687,7 +688,7 @@ fn montgomery_derive_rv(
         pPublicData: peer.as_mut_ptr(),
     };
     let mut mechanism: CK_MECHANISM = CK_MECHANISM {
-        mechanism: CKM_ECDH1_DERIVE,
+        mechanism: mech,
         pParameter: &mut params as *mut _ as CK_VOID_PTR,
         ulParameterLen: sizeof!(CK_ECDH1_DERIVE_PARAMS),
     };
@@ -789,16 +790,34 @@ fn test_ec_montgomery_derive_low_order_peer() {
             &[(CKA_DERIVE, true)],
         ));
 
-        assert_eq!(montgomery_derive_rv(session, handle, &good_peer), CKR_OK);
+        assert_eq!(
+            montgomery_derive_rv(session, handle, CKM_ECDH1_DERIVE, &good_peer),
+            CKR_OK
+        );
         for peer in low_order {
             assert_eq!(
-                montgomery_derive_rv(session, handle, &peer),
+                montgomery_derive_rv(session, handle, CKM_ECDH1_DERIVE, &peer),
                 CKR_PUBLIC_KEY_INVALID
             );
         }
+        /* the cofactor mechanism is not defined for Montgomery keys */
+        assert_eq!(
+            montgomery_derive_rv(
+                session,
+                handle,
+                CKM_ECDH1_COFACTOR_DERIVE,
+                &good_peer
+            ),
+            CKR_KEY_TYPE_INCONSISTENT
+        );
         /* a peer of the wrong size is also an invalid public key */
         assert_eq!(
-            montgomery_derive_rv(session, handle, &good_peer[1..]),
+            montgomery_derive_rv(
+                session,
+                handle,
+                CKM_ECDH1_DERIVE,
+                &good_peer[1..]
+            ),
             CKR_PUBLIC_KEY_INVALID
         );
     }
