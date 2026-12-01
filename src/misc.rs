@@ -41,6 +41,25 @@ macro_rules! sizeof {
 }
 pub(crate) use sizeof;
 
+/// Convenience macro to copy a pointer+length from mechanism parameters into a
+/// `Vec<u8>`, returning `CKR_MECHANISM_PARAM_INVALID` if the length overflows
+/// `usize` or a non-zero length is paired with a NULL pointer.
+macro_rules! param_bytes_to_vec {
+    ($ptr:expr, $len:expr) => {{
+        match usize::try_from($len) {
+            Err(_) => Err(crate::error::Error::from(
+                crate::pkcs11::CKR_MECHANISM_PARAM_INVALID,
+            )),
+            Ok(0) => Ok(Vec::new()),
+            Ok(_) if ($ptr).is_null() => Err(crate::error::Error::from(
+                crate::pkcs11::CKR_MECHANISM_PARAM_INVALID,
+            )),
+            Ok(len) => Ok(crate::misc::bytes_to_vec($ptr, len)),
+        }
+    }};
+}
+pub(crate) use param_bytes_to_vec;
+
 /// Helper function to parse a CK_ULONG into a usize.
 pub(crate) fn parse_len(val: CK_ULONG) -> Result<usize> {
     usize::try_from(val).map_err(|_| CKR_ARGUMENTS_BAD.into())

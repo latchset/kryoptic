@@ -11,7 +11,7 @@ use crate::hash::{hash_size, INVALID_HASH_SIZE};
 use crate::mechanism::{
     Decryption, Encryption, MechOperation, Sign, Verify, VerifySignature,
 };
-use crate::misc::{bytes_to_vec, zeromem, SecVec};
+use crate::misc::{param_bytes_to_vec, zeromem, SecVec};
 use crate::object::Object;
 use crate::ossl::common::{
     mech_type_to_digest_alg, osslctx, privkey_from_object, pubkey_from_object,
@@ -204,10 +204,10 @@ fn parse_enc_params(
                 }
                 CKZ_DATA_SPECIFIED => match params.ulSourceDataLen {
                     0 => None,
-                    _ => Some(bytes_to_vec(
+                    _ => Some(param_bytes_to_vec!(
                         params.pSourceData,
-                        params.ulSourceDataLen as usize,
-                    )),
+                        params.ulSourceDataLen
+                    )?),
                 },
                 _ => return Err(CKR_MECHANISM_PARAM_INVALID)?,
             };
