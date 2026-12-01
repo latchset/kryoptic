@@ -7,6 +7,7 @@
 use std::env;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::error::{Error, Result};
 use crate::pkcs11::*;
@@ -232,6 +233,66 @@ impl Default for EcPointEncoding {
     }
 }
 
+/// Policy controlling Simple KDF mechanisms (`CKM_CONCATENATE_*`,
+/// `CKM_XOR_BASE_AND_DATA`, `CKM_EXTRACT_KEY_FROM_KEY`) and `C_DigestKey`
+/// when operating on sensitive or unextractable secret keys.
+///
+/// Example:
+///
+/// simple_kdf_policy = "Strict"
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SimpleKdfPolicy {
+    /// Hardened default policy: forbids truncation of protected keys in
+    /// concatenation/XOR, forbids extracting fewer than 16 bytes (or the
+    /// full key if shorter) or extracting from a key derived by another
+    /// simple KDF, and refuses `C_DigestKey` on protected keys shorter
+    /// than 16 bytes.
+    Strict = 0,
+    /// Does not register the legacy simple KDF mechanisms
+    /// (`CKM_CONCATENATE_*`, `CKM_XOR_BASE_AND_DATA`,
+    /// `CKM_EXTRACT_KEY_FROM_KEY`) at all (`CKM_PUB_KEY_FROM_PRIV_KEY`
+    /// remains available), and refuses `C_DigestKey` on protected keys
+    /// shorter than 16 bytes.
+    Disabled = 1,
+    /// Permits legacy PKCS#11 literal behavior without short-derived-key
+    /// hardening (vulnerable to Clulow key-recovery attacks).
+    Legacy = 2,
+}
+
+impl Default for SimpleKdfPolicy {
+    fn default() -> Self {
+        SimpleKdfPolicy::Strict
+    }
+}
+
+/// Globally active Simple KDF security policy stored atomically so hot-path
+/// cryptographic operations (`C_DigestKey`, `SimpleKDFOperation`) can read it
+/// lock-free without contending on `CONFIG`.
+static ACTIVE_SIMPLE_KDF_POLICY: AtomicU8 =
+    AtomicU8::new(SimpleKdfPolicy::Strict as u8);
+
+impl SimpleKdfPolicy {
+    const STRICT_VAL: u8 = SimpleKdfPolicy::Strict as u8;
+    const DISABLED_VAL: u8 = SimpleKdfPolicy::Disabled as u8;
+    const LEGACY_VAL: u8 = SimpleKdfPolicy::Legacy as u8;
+
+    /// Sets the globally active Simple KDF security policy.
+    pub fn set_active(policy: SimpleKdfPolicy) {
+        ACTIVE_SIMPLE_KDF_POLICY.store(policy as u8, Ordering::Release);
+    }
+
+    /// Returns the globally active Simple KDF security policy.
+    pub fn active() -> SimpleKdfPolicy {
+        match ACTIVE_SIMPLE_KDF_POLICY.load(Ordering::Acquire) {
+            Self::STRICT_VAL => SimpleKdfPolicy::Strict,
+            Self::DISABLED_VAL => SimpleKdfPolicy::Disabled,
+            Self::LEGACY_VAL => SimpleKdfPolicy::Legacy,
+            _ => SimpleKdfPolicy::Strict,
+        }
+    }
+}
+
 /// Add tweaks for behavior in FIPS mode.
 #[cfg(feature = "fips")]
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -251,14 +312,18 @@ impl Default for FipsBehavior {
 
 /// Main configuration structure
 ///
-/// The main config structure is comprised of two elements, a general
-/// EC Point Encoding indicator and a list of slots
+/// The main config structure is comprised of global options (such as
+/// EC Point Encoding and Simple KDF policy) and a list of slots
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Config {
     /// Type of encoding for EC Public Points
     #[serde(default)]
     pub ec_point_encoding: EcPointEncoding,
+    /// Global security policy for Simple KDFs and `C_DigestKey` on
+    /// protected keys
+    #[serde(default)]
+    pub simple_kdf_policy: SimpleKdfPolicy,
     /// List of configured slots
     pub slots: Vec<Slot>,
 }
@@ -274,6 +339,7 @@ impl Config {
     pub fn new() -> Config {
         Config {
             ec_point_encoding: EcPointEncoding::default(),
+            simple_kdf_policy: SimpleKdfPolicy::default(),
             slots: Vec::new(),
         }
     }
@@ -496,6 +562,11 @@ impl Config {
     /// reserved argument of the `C_Initialize()` function.
     pub fn from_init_args(&mut self, args: &str) -> Result<()> {
         let conf = self.conf_from_args(args)?;
+
+        if self.slots.is_empty() {
+            self.ec_point_encoding = conf.ec_point_encoding;
+            self.simple_kdf_policy = conf.simple_kdf_policy;
+        }
 
         /* check and add slots */
         for mut slot in conf.slots {

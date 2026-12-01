@@ -3,7 +3,7 @@
 
 use crate::tests::*;
 
-use serial_test::parallel;
+use serial_test::{parallel, serial};
 
 #[test]
 #[parallel]
@@ -232,6 +232,143 @@ fn test_hashes_digest_key() {
     /* The NSSDB returns CKR_USER_NOT_LOGGED_IN, but other backends CKR_GENERAL_ERROR */
     assert_ne!(ret, CKR_OK);
 
+    testtokn.finalize();
+}
+
+#[test]
+#[serial]
+fn test_hashes_digest_key_short_protected() {
+    let mut testtokn =
+        TestToken::initialized("test_hashes_digest_key_short_protected", None);
+    let session = testtokn.get_session(false);
+
+    let mut mechanism = CK_MECHANISM {
+        mechanism: CKM_SHA256,
+        pParameter: std::ptr::null_mut(),
+        ulParameterLen: 0,
+    };
+
+    // Short (1-byte and 15-byte) protected keys must be rejected with CKR_KEY_SIZE_RANGE
+    for len in [1usize, 15] {
+        let key_val = vec![0x42u8; len];
+        let handle = ret_or_panic!(import_object(
+            session,
+            CKO_SECRET_KEY,
+            &[(CKA_KEY_TYPE, CKK_GENERIC_SECRET)],
+            &[(CKA_VALUE, key_val.as_slice())],
+            &[(CKA_SENSITIVE, true), (CKA_EXTRACTABLE, false)],
+        ));
+        assert_eq!(fn_digest_init(session, &mut mechanism), CKR_OK);
+        assert_eq!(fn_digest_key(session, handle), CKR_KEY_SIZE_RANGE);
+        let _ = fn_digest_init(session, std::ptr::null_mut());
+    }
+
+    // Short non-sensitive, extractable key is allowed
+    let clear_short = ret_or_panic!(import_object(
+        session,
+        CKO_SECRET_KEY,
+        &[(CKA_KEY_TYPE, CKK_GENERIC_SECRET)],
+        &[(CKA_VALUE, &[0x42u8])],
+        &[(CKA_SENSITIVE, false), (CKA_EXTRACTABLE, true)],
+    ));
+    assert_eq!(fn_digest_init(session, &mut mechanism), CKR_OK);
+    assert_eq!(fn_digest_key(session, clear_short), CKR_OK);
+    let mut digest = [0u8; 32];
+    let mut digest_len = digest.len() as CK_ULONG;
+    assert_eq!(
+        fn_digest_final(session, digest.as_mut_ptr(), &mut digest_len),
+        CKR_OK
+    );
+
+    // 16-byte protected key is allowed
+    let prot16 = ret_or_panic!(import_object(
+        session,
+        CKO_SECRET_KEY,
+        &[(CKA_KEY_TYPE, CKK_GENERIC_SECRET)],
+        &[(CKA_VALUE, &[0x42u8; 16])],
+        &[(CKA_SENSITIVE, true), (CKA_EXTRACTABLE, false)],
+    ));
+    assert_eq!(fn_digest_init(session, &mut mechanism), CKR_OK);
+    assert_eq!(fn_digest_key(session, prot16), CKR_OK);
+    let mut digest_len = digest.len() as CK_ULONG;
+    assert_eq!(
+        fn_digest_final(session, digest.as_mut_ptr(), &mut digest_len),
+        CKR_OK
+    );
+
+    testtokn.finalize();
+}
+
+#[test]
+#[serial]
+fn test_hashes_digest_key_legacy_policy() {
+    let policy_guard =
+        SimpleKdfPolicyGuard::set(config::SimpleKdfPolicy::Legacy);
+
+    let mut testtokn = TestToken::initialized_with_simple_kdf_policy(
+        "test_hashes_digest_key_legacy",
+        None,
+        config::SimpleKdfPolicy::Legacy,
+    );
+    let session = testtokn.get_session(false);
+
+    let mut mechanism = CK_MECHANISM {
+        mechanism: CKM_SHA256,
+        pParameter: std::ptr::null_mut(),
+        ulParameterLen: 0,
+    };
+    let short_prot = ret_or_panic!(import_object(
+        session,
+        CKO_SECRET_KEY,
+        &[(CKA_KEY_TYPE, CKK_GENERIC_SECRET)],
+        &[(CKA_VALUE, &[0x42u8])],
+        &[(CKA_SENSITIVE, true), (CKA_EXTRACTABLE, false)],
+    ));
+
+    assert_eq!(fn_digest_init(session, &mut mechanism), CKR_OK);
+    assert_eq!(fn_digest_key(session, short_prot), CKR_OK);
+    let mut digest = [0u8; 32];
+    let mut digest_len = digest.len() as CK_ULONG;
+    assert_eq!(
+        fn_digest_final(session, digest.as_mut_ptr(), &mut digest_len),
+        CKR_OK
+    );
+
+    drop(policy_guard);
+    testtokn.finalize();
+}
+
+#[test]
+#[serial]
+fn test_hashes_digest_key_disabled_policy() {
+    let policy_guard =
+        SimpleKdfPolicyGuard::set(config::SimpleKdfPolicy::Disabled);
+
+    let mut testtokn = TestToken::initialized_with_simple_kdf_policy(
+        "test_hashes_digest_key_disabled",
+        None,
+        config::SimpleKdfPolicy::Disabled,
+    );
+    let session = testtokn.get_session(false);
+
+    let mut mechanism = CK_MECHANISM {
+        mechanism: CKM_SHA256,
+        pParameter: std::ptr::null_mut(),
+        ulParameterLen: 0,
+    };
+    let short_prot = ret_or_panic!(import_object(
+        session,
+        CKO_SECRET_KEY,
+        &[(CKA_KEY_TYPE, CKK_GENERIC_SECRET)],
+        &[(CKA_VALUE, &[0x42u8])],
+        &[(CKA_SENSITIVE, true), (CKA_EXTRACTABLE, false)],
+    ));
+
+    assert_eq!(fn_digest_init(session, &mut mechanism), CKR_OK);
+    assert_eq!(fn_digest_key(session, short_prot), CKR_KEY_SIZE_RANGE);
+    let _ = fn_digest_init(session, std::ptr::null_mut());
+
+    drop(policy_guard);
     testtokn.finalize();
 }
 

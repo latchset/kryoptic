@@ -33,7 +33,10 @@ impl Slot {
     /// Creates a new Slot instance based on the provided configuration.
     ///
     /// Initializes the contained `Token` with its database backend.
-    pub fn new(config: &config::Slot) -> Result<Slot> {
+    pub fn new(
+        config: &config::Slot,
+        simple_kdf_policy: config::SimpleKdfPolicy,
+    ) -> Result<Slot> {
         let dbtype: &str;
         let dbargs: Option<String>;
 
@@ -47,7 +50,7 @@ impl Slot {
         }
 
         /* Create and config token */
-        let mut token = Token::new(dbtype, dbargs)?;
+        let mut token = Token::new(dbtype, dbargs, simple_kdf_policy)?;
         let (list, deny) = config.mech_list()?;
         if let Some(mechs) = list {
             if deny {

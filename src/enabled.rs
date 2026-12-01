@@ -67,7 +67,13 @@ use object::ObjectFactories;
 
 /// Registers all mechanisms and object factories that have been enabled
 /// at compile time. Called by [Token::new]
-fn register_all(mechs: &mut Mechanisms, ot: &mut ObjectFactories) {
+fn register_all(
+    mechs: &mut Mechanisms,
+    ot: &mut ObjectFactories,
+    policy: config::SimpleKdfPolicy,
+) {
+    let _ = policy;
+
     object::factory::register(mechs, ot);
 
     #[cfg(feature = "aes")]
@@ -122,7 +128,12 @@ fn register_all(mechs: &mut Mechanisms, ot: &mut ObjectFactories) {
     tlskdf::register(mechs, ot);
 
     #[cfg(feature = "simplekdf")]
-    simplekdf::register(mechs, ot);
+    {
+        simplekdf::register_pub_from_priv(mechs, ot);
+        if policy != config::SimpleKdfPolicy::Disabled {
+            simplekdf::register(mechs, ot);
+        }
+    }
 
     #[cfg(feature = "mlkem")]
     mlkem::register(mechs, ot);

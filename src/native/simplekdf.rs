@@ -5,7 +5,8 @@
 
 use std::fmt::Debug;
 
-use crate::attribute::{Attribute, CkAttrs};
+use crate::attribute::{merge_template_attribute, Attribute, CkAttrs};
+use crate::config::SimpleKdfPolicy;
 use crate::error::Result;
 use crate::mechanism::*;
 use crate::misc::{bytes_to_vec, SecVec};
@@ -20,6 +21,24 @@ use crate::fips::FipsApproval;
 
 #[cfg(feature = "fips")]
 use crate::fips::indicators::is_key_approved;
+
+/// Minimum number of bytes of a sensitive or unextractable key that
+/// `CKM_EXTRACT_KEY_FROM_KEY` may place in a derived key under
+/// `SimpleKdfPolicy::Strict` (or the full key length if shorter).
+const MIN_PROTECTED_DERIVE_LEN: usize = 16;
+
+/// Returns true if `mech` is one of the legacy Simple KDF mechanisms that
+/// manipulate raw secret key bytes.
+fn is_simple_kdf_mech(mech: CK_MECHANISM_TYPE) -> bool {
+    matches!(
+        mech,
+        CKM_CONCATENATE_BASE_AND_KEY
+            | CKM_CONCATENATE_BASE_AND_DATA
+            | CKM_CONCATENATE_DATA_AND_BASE
+            | CKM_XOR_BASE_AND_DATA
+            | CKM_EXTRACT_KEY_FROM_KEY
+    )
+}
 
 /// Represents the information about a key we use to derive other keys.
 ///
@@ -36,6 +55,10 @@ struct KeyInfo {
     always_sensitive: bool,
     /// Value of the key `CKA_NEVER_EXTRACTABLE` attribute
     never_extractable: bool,
+    /// Value of the key `CKA_KEY_GEN_MECHANISM` attribute
+    key_gen_mech: CK_MECHANISM_TYPE,
+    /// Value of the key `CKA_DERIVE_TEMPLATE` attribute, if present
+    derive_template: Option<Attribute>,
     /// Value of the key itself (`CKA_VALUE` attribute)
     value: SecVec,
 }
@@ -48,8 +71,17 @@ impl KeyInfo {
             extractable: obj.is_extractable(),
             always_sensitive: obj.is_always_sensitive(),
             never_extractable: obj.is_never_extractable(),
+            key_gen_mech: obj
+                .get_attr_as_ulong(CKA_KEY_GEN_MECHANISM)
+                .unwrap_or(CK_UNAVAILABLE_INFORMATION),
+            derive_template: obj.get_attr(CKA_DERIVE_TEMPLATE).cloned(),
             value: obj.get_attr_as_bytes(CKA_VALUE)?.into(),
         })
+    }
+
+    /// Returns true if the key must not be revealed in plaintext
+    fn is_protected(&self) -> bool {
+        self.sensitive || !self.extractable
     }
 }
 
@@ -160,6 +192,11 @@ impl MechOperation for SimpleKDFOperation {
         if objs.len() != 1 {
             return Err(CKR_GENERAL_ERROR)?;
         }
+        objs[0].check_key_ops(
+            CKO_SECRET_KEY,
+            CK_UNAVAILABLE_INFORMATION,
+            CKA_DERIVE,
+        )?;
         self.key_info = Some(KeyInfo::new_from_object(objs[0])?);
 
         #[cfg(feature = "fips")]
@@ -183,6 +220,11 @@ impl Derive for SimpleKDFOperation {
         }
         self.state = OpIntState::Finalized;
 
+        let policy = SimpleKdfPolicy::active();
+        if policy == SimpleKdfPolicy::Disabled {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
+
         key.check_key_ops(
             CKO_SECRET_KEY,
             CK_UNAVAILABLE_INFORMATION,
@@ -190,7 +232,41 @@ impl Derive for SimpleKDFOperation {
         )?;
         let base_key_info = KeyInfo::new_from_object(key)?;
 
-        let mut tmpl = CkAttrs::from(template);
+        let any_protected = base_key_info.is_protected()
+            || self.key_info.as_ref().map_or(false, |k| k.is_protected());
+        /* Merge CKA_DERIVE_TEMPLATE attributes from both the base key and
+         * (for CKM_CONCATENATE_BASE_AND_KEY) the secondary key into the
+         * caller's template before defaulting attributes or selecting factory.
+         * Note: factory.key_derive() / internal_key_derive() will merge the
+         * base key's CKA_DERIVE_TEMPLATE a second time, which is an expected
+         * idempotent no-op because match_ck_attr finds identical values.
+         * Merging here before factory selection is necessary so CKA_CLASS
+         * and CKA_KEY_TYPE in the derive template can influence factory resolution. */
+        let merged_base_tmpl;
+        let tmpl_after_base: &[CK_ATTRIBUTE] =
+            match &base_key_info.derive_template {
+                Some(dt) => {
+                    merged_base_tmpl = merge_template_attribute(dt, template)?;
+                    merged_base_tmpl.as_slice()
+                }
+                None => template,
+            };
+
+        let merged_other_tmpl;
+        let effective_template: &[CK_ATTRIBUTE] = match self
+            .key_info
+            .as_ref()
+            .and_then(|k| k.derive_template.as_ref())
+        {
+            Some(dt) => {
+                merged_other_tmpl =
+                    merge_template_attribute(dt, tmpl_after_base)?;
+                merged_other_tmpl.as_slice()
+            }
+            None => tmpl_after_base,
+        };
+
+        let mut tmpl = CkAttrs::from(effective_template);
         tmpl.add_missing_ulong(CKA_CLASS, &CKO_SECRET_KEY);
         tmpl.add_missing_ulong(CKA_KEY_TYPE, &CKK_GENERIC_SECRET);
         let factory =
@@ -275,31 +351,75 @@ impl Derive for SimpleKDFOperation {
         };
 
         // check the length is compatible with the key type. Add default if missing
-        let keylen = match tmpl.find_attr(CKA_VALUE_LEN) {
-            Some(a) => usize::try_from(a.to_ulong()?)?,
-            None => {
-                match factory
-                    .as_secret_key_factory()?
-                    .recommend_key_size(outlen)
-                {
-                    Ok(len) => len,
-                    Err(_) => return Err(CKR_TEMPLATE_INCONSISTENT)?,
-                }
+        let keylen = if let Some(a) = tmpl.find_attr(CKA_VALUE_LEN) {
+            usize::try_from(a.to_ulong()?)?
+        } else if let Some(a) = dkey.get_attr(CKA_VALUE_LEN) {
+            usize::try_from(a.to_ulong()?)?
+        } else {
+            match factory.as_secret_key_factory()?.recommend_key_size(outlen) {
+                Ok(len) => len,
+                Err(_) => return Err(CKR_TEMPLATE_INCONSISTENT)?,
             }
         };
 
+        /* Per PKCS#11 §6.43.5, CKM_EXTRACT_KEY_FROM_KEY wraps around to bit 0
+         * when extraction passes the end of the base key. Only bit_offset must
+         * lie within the base key and keylen must not exceed the base key
+         * length (so no bit is extracted twice). */
         if self.mech == CKM_EXTRACT_KEY_FROM_KEY {
             let bit_offset =
                 self.bit_offset.ok_or(CKR_MECHANISM_PARAM_INVALID)?;
-            let required_bits = keylen * 8;
-            let available_bits = base_key_info.value.len() * 8;
-            if (required_bits > available_bits)
-                || (bit_offset + 7) / 8 > available_bits as CK_ULONG
-            {
+            let available_bits = CK_ULONG::try_from(base_key_info.value.len())?
+                .checked_mul(8)
+                .ok_or(CKR_MECHANISM_PARAM_INVALID)?;
+            if bit_offset >= available_bits {
+                return Err(CKR_MECHANISM_PARAM_INVALID)?;
+            }
+            if keylen > base_key_info.value.len() {
                 return Err(CKR_TEMPLATE_INCONSISTENT)?;
             }
         } else if keylen > outlen {
             return Err(CKR_TEMPLATE_INCONSISTENT)?;
+        }
+
+        /* Under Strict policy, protect sensitive/unextractable keys against
+         * Clulow short-derived-key oracle attacks (including multi-step
+         * pad+extract and chained shift+truncate bypasses):
+         *  1. Concatenation and XOR may never truncate a protected input key.
+         *  2. CKM_EXTRACT_KEY_FROM_KEY may not extract from a key produced
+         *     by a simple KDF (which could contain attacker-known padding)
+         *     and must retain at least MIN_PROTECTED_DERIVE_LEN bytes (or
+         *     the entire key if shorter). */
+        if any_protected && policy != SimpleKdfPolicy::Legacy {
+            match self.mech {
+                CKM_CONCATENATE_BASE_AND_KEY
+                | CKM_CONCATENATE_BASE_AND_DATA
+                | CKM_CONCATENATE_DATA_AND_BASE => {
+                    if keylen < outlen {
+                        return Err(CKR_TEMPLATE_INCONSISTENT)?;
+                    }
+                }
+                CKM_XOR_BASE_AND_DATA => {
+                    if other_data_len < base_key_info.value.len()
+                        || keylen < base_key_info.value.len()
+                    {
+                        return Err(CKR_TEMPLATE_INCONSISTENT)?;
+                    }
+                }
+                CKM_EXTRACT_KEY_FROM_KEY => {
+                    if is_simple_kdf_mech(base_key_info.key_gen_mech) {
+                        return Err(CKR_KEY_FUNCTION_NOT_PERMITTED)?;
+                    }
+                    let floor = std::cmp::min(
+                        MIN_PROTECTED_DERIVE_LEN,
+                        base_key_info.value.len(),
+                    );
+                    if keylen < floor {
+                        return Err(CKR_TEMPLATE_INCONSISTENT)?;
+                    }
+                }
+                _ => (),
+            }
         }
 
         let mut secret = SecVec::with_capacity(outlen);

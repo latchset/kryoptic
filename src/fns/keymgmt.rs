@@ -625,7 +625,13 @@ fn derive_key(
         Ok(handles) => {
             let mut objs = Vec::<object::Object>::with_capacity(handles.len());
             for h in handles {
-                objs.push(token.get_object_by_handle(*h)?);
+                let obj = token.get_object_by_handle(*h)?;
+                /* every key the mechanism consumes must allow it */
+                match check_allowed_mechs(&mechanism, &obj) {
+                    CKR_OK => (),
+                    err => return Err(err)?,
+                }
+                objs.push(obj);
             }
             /* shenanigans to deal with borrow checker on token */
             let mut send = Vec::<&object::Object>::with_capacity(objs.len());

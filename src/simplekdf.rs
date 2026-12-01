@@ -13,8 +13,8 @@ use crate::native::simplekdf::{PubFromPrivOperation, SimpleKDFOperation};
 use crate::object::ObjectFactories;
 use crate::pkcs11::*;
 
-/// Object that holds Mechanisms for SimpleKDF mechanisms
-static KDF_MECHS: LazyLock<[Box<dyn Mechanism>; 6]> = LazyLock::new(|| {
+/// Object that holds Mechanisms for legacy SimpleKDF secret-key mechanisms
+static KDF_MECHS: LazyLock<[Box<dyn Mechanism>; 5]> = LazyLock::new(|| {
     [
         Box::new(SimpleKDFMechanism {
             minfo: MechanismInfo::new(
@@ -66,18 +66,28 @@ static KDF_MECHS: LazyLock<[Box<dyn Mechanism>; 6]> = LazyLock::new(|| {
                 None,
             ),
         }),
-        Box::new(SimpleKDFMechanism {
-            minfo: MechanismInfo::new(
-                CKM_PUB_KEY_FROM_PRIV_KEY,
-                0,
-                0,
-                CKF_DERIVE,
-                KeySizeKind::Unused,
-                None,
-            ),
-        }),
     ]
 });
+
+/// Object that holds the `CKM_PUB_KEY_FROM_PRIV_KEY` mechanism
+static PUB_FROM_PRIV_MECH: LazyLock<Box<dyn Mechanism>> = LazyLock::new(|| {
+    Box::new(SimpleKDFMechanism {
+        minfo: MechanismInfo::new(
+            CKM_PUB_KEY_FROM_PRIV_KEY,
+            0,
+            0,
+            CKF_DERIVE,
+            KeySizeKind::Unused,
+            None,
+        ),
+    })
+});
+
+/// Registers `CKM_PUB_KEY_FROM_PRIV_KEY`
+pub fn register_pub_from_priv(mechs: &mut Mechanisms, _: &mut ObjectFactories) {
+    let mtype = (*PUB_FROM_PRIV_MECH).mechinfo().mech_type();
+    mechs.add_mechanism(mtype, &(*PUB_FROM_PRIV_MECH));
+}
 
 /// Registers all Simple KDF mechanisms
 pub fn register(mechs: &mut Mechanisms, _: &mut ObjectFactories) {

@@ -306,7 +306,7 @@ fn test_ike_prf_derive_rekey() {
     .expect("bad hex");
 
     let key_handle = import_hmac_sha256_key(session, &in_key, true);
-    let new_key_handle = import_generic_secret(session, &new_key, false);
+    let new_key_handle = import_generic_secret(session, &new_key, true);
 
     let params = CK_IKE_PRF_DERIVE_PARAMS {
         prfMechanism: CKM_SHA256_HMAC,
@@ -404,7 +404,7 @@ fn test_ike1_prf_derive() {
     .expect("bad hex");
 
     let key_handle = import_hmac_sha256_key(session, &in_key, true);
-    let gxy_handle = import_generic_secret(session, &gxy, false);
+    let gxy_handle = import_generic_secret(session, &gxy, true);
 
     let params = CK_IKE1_PRF_DERIVE_PARAMS {
         prfMechanism: CKM_SHA256_HMAC,
@@ -445,7 +445,7 @@ fn test_ike1_prf_derive_short_cookie() {
     let cky_r = [0x55u8; 8];
 
     let key_handle = import_generic_secret(session, &in_key, true);
-    let gxy_handle = import_generic_secret(session, &gxy, false);
+    let gxy_handle = import_generic_secret(session, &gxy, true);
 
     let params = CK_IKE1_PRF_DERIVE_PARAMS {
         prfMechanism: CKM_SHA256_HMAC,
@@ -935,7 +935,7 @@ fn test_ike1_prf_derive_template_key_type() {
     let cky_i = [0x44u8; 8];
     let cky_r = [0x55u8; 8];
     let base_key = import_hmac_sha256_key(session, &in_key, true);
-    let gxy_handle = import_generic_secret(session, &gxy, false);
+    let gxy_handle = import_generic_secret(session, &gxy, true);
 
     let params = CK_IKE1_PRF_DERIVE_PARAMS {
         prfMechanism: CKM_SHA256_HMAC,
@@ -1135,6 +1135,158 @@ fn test_ike2_prf_plus_derive_requires_seed() {
         &mut drv_handle,
     );
     assert_eq!(ret, CKR_MECHANISM_PARAM_INVALID);
+
+    testtokn.finalize();
+}
+
+/// Verify that secondary keys passed to IKE derive mechanisms (`hNewKey`,
+/// `hKeygxy`, `hPrevKey`, `hSeedKey`) enforce `CKA_ALLOWED_MECHANISMS`,
+/// `CKA_DERIVE`, and `CKO_SECRET_KEY`.
+#[cfg(feature = "ike")]
+#[test]
+#[parallel]
+fn test_ike_secondary_key_checks() {
+    let mut testtokn =
+        TestToken::initialized("test_ike_secondary_key_checks", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let in_key = [0x01u8; 32];
+    let base_key = import_hmac_sha256_key(session, &in_key, true);
+
+    let no_derive = import_generic_secret(session, &[0x22u8; 16], false);
+    let allowed_hmac = CKM_SHA256_HMAC.to_ne_bytes();
+    let disallowed_mech_key = ret_or_panic!(import_object(
+        session,
+        CKO_SECRET_KEY,
+        &[(CKA_KEY_TYPE, CKK_GENERIC_SECRET)],
+        &[
+            (CKA_VALUE, &[0x33u8; 16]),
+            (CKA_ALLOWED_MECHANISMS, &allowed_hmac),
+        ],
+        &[
+            (CKA_DERIVE, true),
+            (CKA_SENSITIVE, true),
+            (CKA_EXTRACTABLE, false),
+        ],
+    ));
+    let data_obj = ret_or_panic!(import_object(
+        session,
+        CKO_DATA,
+        &[],
+        &[(CKA_VALUE, &[0x44u8; 16])],
+        &[],
+    ));
+
+    let mut derive_template = make_attr_template(
+        &[
+            (CKA_CLASS, CKO_SECRET_KEY),
+            (CKA_KEY_TYPE, CKK_GENERIC_SECRET),
+            (CKA_VALUE_LEN, 32),
+        ],
+        &[],
+        &[(CKA_SENSITIVE, false), (CKA_EXTRACTABLE, true)],
+    );
+    let mut drv_handle = CK_INVALID_HANDLE;
+
+    // 1. CKM_IKE2_PRF_PLUS_DERIVE hSeedKey checks
+    for (seed_handle, expected_rv) in [
+        (no_derive, CKR_KEY_FUNCTION_NOT_PERMITTED),
+        (disallowed_mech_key, CKR_MECHANISM_INVALID),
+        (data_obj, CKR_KEY_TYPE_INCONSISTENT),
+    ] {
+        let params = CK_IKE2_PRF_PLUS_DERIVE_PARAMS {
+            prfMechanism: CKM_SHA256_HMAC,
+            bHasSeedKey: CK_TRUE,
+            hSeedKey: seed_handle,
+            pSeedData: std::ptr::null_mut(),
+            ulSeedDataLen: 0,
+        };
+        let mut mechanism = CK_MECHANISM {
+            mechanism: CKM_IKE2_PRF_PLUS_DERIVE,
+            pParameter: void_ptr!(&params),
+            ulParameterLen: sizeof!(CK_IKE2_PRF_PLUS_DERIVE_PARAMS),
+        };
+        let ret = fn_derive_key(
+            session,
+            &mut mechanism,
+            base_key,
+            derive_template.as_mut_ptr(),
+            derive_template.len() as CK_ULONG,
+            &mut drv_handle,
+        );
+        assert_eq!(ret, expected_rv);
+    }
+
+    // 2. CKM_IKE1_PRF_DERIVE hPrevKey checks (with valid hKeygxy)
+    let valid_gxy = import_generic_secret(session, &[0x55u8; 24], true);
+    let cky_i = [0x44u8; 8];
+    let cky_r = [0x55u8; 8];
+    let aes_key = import_aes_key(session, true);
+    for (prev_handle, expected_rv) in [
+        (no_derive, CKR_KEY_FUNCTION_NOT_PERMITTED),
+        (disallowed_mech_key, CKR_MECHANISM_INVALID),
+        (data_obj, CKR_KEY_TYPE_INCONSISTENT),
+        (aes_key, CKR_KEY_TYPE_INCONSISTENT),
+    ] {
+        let params = CK_IKE1_PRF_DERIVE_PARAMS {
+            prfMechanism: CKM_SHA256_HMAC,
+            bHasPrevKey: CK_TRUE,
+            hKeygxy: valid_gxy,
+            hPrevKey: prev_handle,
+            pCKYi: byte_ptr!(cky_i.as_ptr()),
+            ulCKYiLen: cky_i.len() as CK_ULONG,
+            pCKYr: byte_ptr!(cky_r.as_ptr()),
+            ulCKYrLen: cky_r.len() as CK_ULONG,
+            keyNumber: 1,
+        };
+        let mut mechanism = CK_MECHANISM {
+            mechanism: CKM_IKE1_PRF_DERIVE,
+            pParameter: void_ptr!(&params),
+            ulParameterLen: sizeof!(CK_IKE1_PRF_DERIVE_PARAMS),
+        };
+        let ret = fn_derive_key(
+            session,
+            &mut mechanism,
+            base_key,
+            derive_template.as_mut_ptr(),
+            derive_template.len() as CK_ULONG,
+            &mut drv_handle,
+        );
+        assert_eq!(ret, expected_rv);
+    }
+
+    // Both CKK_GENERIC_SECRET and the matching PRF key type (CKK_SHA256_HMAC) are allowed for hPrevKey
+    let valid_prev_generic =
+        import_generic_secret(session, &[0x66u8; 32], true);
+    let valid_prev_hmac = import_hmac_sha256_key(session, &[0x77u8; 32], true);
+    for prev_handle in [valid_prev_generic, valid_prev_hmac] {
+        let params = CK_IKE1_PRF_DERIVE_PARAMS {
+            prfMechanism: CKM_SHA256_HMAC,
+            bHasPrevKey: CK_TRUE,
+            hKeygxy: valid_gxy,
+            hPrevKey: prev_handle,
+            pCKYi: byte_ptr!(cky_i.as_ptr()),
+            ulCKYiLen: cky_i.len() as CK_ULONG,
+            pCKYr: byte_ptr!(cky_r.as_ptr()),
+            ulCKYrLen: cky_r.len() as CK_ULONG,
+            keyNumber: 1,
+        };
+        let mut mechanism = CK_MECHANISM {
+            mechanism: CKM_IKE1_PRF_DERIVE,
+            pParameter: void_ptr!(&params),
+            ulParameterLen: sizeof!(CK_IKE1_PRF_DERIVE_PARAMS),
+        };
+        let ret = fn_derive_key(
+            session,
+            &mut mechanism,
+            base_key,
+            derive_template.as_mut_ptr(),
+            derive_template.len() as CK_ULONG,
+            &mut drv_handle,
+        );
+        assert_eq!(ret, CKR_OK);
+    }
 
     testtokn.finalize();
 }

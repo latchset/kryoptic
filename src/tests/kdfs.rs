@@ -1827,3 +1827,101 @@ fn test_hkdf_key_gen_indicators() {
 
     testtokn.finalize();
 }
+
+#[cfg(feature = "hkdf")]
+#[test]
+#[parallel]
+fn test_hkdf_salt_key_allowed_mechs() {
+    let mut testtokn =
+        TestToken::initialized("test_hkdf_salt_key_allowed_mechs", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let base_allowed = CKM_HKDF_DERIVE.to_ne_bytes();
+    let base_key = ret_or_panic!(import_object(
+        session,
+        CKO_SECRET_KEY,
+        &[(CKA_KEY_TYPE, CKK_GENERIC_SECRET)],
+        &[
+            (CKA_VALUE, &[0x11u8; 32]),
+            (CKA_ALLOWED_MECHANISMS, &base_allowed),
+        ],
+        &[(CKA_DERIVE, true)],
+    ));
+
+    let salt_allowed_ok = ret_or_panic!(import_object(
+        session,
+        CKO_SECRET_KEY,
+        &[(CKA_KEY_TYPE, CKK_GENERIC_SECRET)],
+        &[
+            (CKA_VALUE, &[0x22u8; 32]),
+            (CKA_ALLOWED_MECHANISMS, &base_allowed),
+        ],
+        &[(CKA_DERIVE, true)],
+    ));
+
+    let hmac_only = CKM_SHA256_HMAC.to_ne_bytes();
+    let salt_allowed_bad = ret_or_panic!(import_object(
+        session,
+        CKO_SECRET_KEY,
+        &[(CKA_KEY_TYPE, CKK_GENERIC_SECRET)],
+        &[
+            (CKA_VALUE, &[0x33u8; 32]),
+            (CKA_ALLOWED_MECHANISMS, &hmac_only),
+        ],
+        &[(CKA_DERIVE, true)],
+    ));
+
+    let salt_no_derive = ret_or_panic!(import_object(
+        session,
+        CKO_SECRET_KEY,
+        &[(CKA_KEY_TYPE, CKK_GENERIC_SECRET)],
+        &[(CKA_VALUE, &[0x44u8; 32])],
+        &[(CKA_DERIVE, false)],
+    ));
+
+    let mut derive_template = make_attr_template(
+        &[
+            (CKA_CLASS, CKO_SECRET_KEY),
+            (CKA_KEY_TYPE, CKK_GENERIC_SECRET),
+            (CKA_VALUE_LEN, 32),
+        ],
+        &[],
+        &[(CKA_SENSITIVE, true), (CKA_EXTRACTABLE, false)],
+    );
+
+    for (salt_key, expected_rv) in [
+        (salt_allowed_ok, CKR_OK),
+        (salt_allowed_bad, CKR_MECHANISM_INVALID),
+        (salt_no_derive, CKR_KEY_FUNCTION_NOT_PERMITTED),
+    ] {
+        let hkdf_params = CK_HKDF_PARAMS {
+            bExtract: CK_TRUE,
+            bExpand: CK_TRUE,
+            prfHashMechanism: CKM_SHA256,
+            ulSaltType: CKF_HKDF_SALT_KEY,
+            pSalt: std::ptr::null_mut(),
+            ulSaltLen: 0,
+            hSaltKey: salt_key,
+            pInfo: std::ptr::null_mut(),
+            ulInfoLen: 0,
+        };
+        let mut mech = CK_MECHANISM {
+            mechanism: CKM_HKDF_DERIVE,
+            pParameter: void_ptr!(&hkdf_params),
+            ulParameterLen: sizeof!(CK_HKDF_PARAMS),
+        };
+        let mut dk = CK_INVALID_HANDLE;
+        let ret = fn_derive_key(
+            session,
+            &mut mech,
+            base_key,
+            derive_template.as_mut_ptr(),
+            derive_template.len() as CK_ULONG,
+            &mut dk,
+        );
+        assert_eq!(ret, expected_rv);
+    }
+
+    testtokn.finalize();
+}
