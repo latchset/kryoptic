@@ -16,6 +16,7 @@ pub const OSSL_SIGNATURE_PARAM_MESSAGE_ENCODING: &[u8; 17] =
     b"message-encoding\0";
 pub const OSSL_SIGNATURE_PARAM_MGF1_DIGEST: &[u8; 12] = b"mgf1-digest\0";
 pub const OSSL_SIGNATURE_PARAM_DIGEST: &[u8; 7] = b"digest\0";
+pub const OSSL_SIGNATURE_PARAM_INSTANCE: &[u8; 9] = b"instance\0";
 pub const OSSL_SIGNATURE_PARAM_PAD_MODE: &[u8; 9] = b"pad-mode\0";
 pub const OSSL_PKEY_RSA_PAD_MODE_PSS: &[u8; 4] = b"pss\0";
 pub const OSSL_PKEY_RSA_PAD_MODE_NONE: &[u8; 5] = b"none\0";
