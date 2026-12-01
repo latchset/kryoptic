@@ -145,9 +145,12 @@ impl Derive for ECDHOperation {
         self.state = OpIntState::Finalized;
 
         /* privkey_from_object() imports any private key OpenSSL knows,
-         * including Ed25519 and RSA keys that cannot derive */
+         * including Ed25519 and RSA keys that cannot derive. The cofactor
+         * mechanism is not defined for Montgomery keys. */
         let key_type = key.get_attr_as_ulong(CKA_KEY_TYPE)?;
-        if key_type != CKK_EC && key_type != CKK_EC_MONTGOMERY {
+        if key_type != CKK_EC
+            && (key_type != CKK_EC_MONTGOMERY || self.mech != CKM_ECDH1_DERIVE)
+        {
             return Err(CKR_KEY_TYPE_INCONSISTENT)?;
         }
 
@@ -213,11 +216,8 @@ impl Derive for ECDHOperation {
              * size. With X25519 and X448 the only failure left is the one
              * of ossl_ecx_compute_key(), which refuses an all zero shared
              * secret and that is caused only by a low order peer value
-             * (RFC 7748 6.1). The cofactor mechanism is not included, as
-             * OpenSSL fails it on these keys before looking at the peer. */
-            if key_type == CKK_EC_MONTGOMERY
-                && self.mech == CKM_ECDH1_DERIVE
-                && e.kind() == ErrorKind::OsslError
+             * (RFC 7748 6.1). */
+            if key_type == CKK_EC_MONTGOMERY && e.kind() == ErrorKind::OsslError
             {
                 Error::ck_rv(CKR_PUBLIC_KEY_INVALID)
             } else {
