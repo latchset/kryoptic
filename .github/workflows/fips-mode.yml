@@ -1,0 +1,171 @@
+name: FIPS Mode
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main"]
+
+env:
+  OPENSSL_BRANCH: master
+  OPENSSL_PREFIX: /opt/openssl
+
+jobs:
+  fips-mode:
+    name: OpenSSL FIPS Mode
+    runs-on: ubuntu-latest
+    container: quay.io/fedora/fedora:latest
+    steps:
+      - name: Get Date for DNF cache entry
+        id: get-date
+        run: |
+          echo "date=$(/bin/date -u "+%Y%V")" >> "$GITHUB_OUTPUT"
+        shell: bash
+
+      - name: Restore DNF cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            /var/cache/libdnf5
+          key: ${{ runner.os }}-dnf-${{ steps.get-date.outputs.date }}
+
+      - name: Install Dependencies
+        run: |
+          dnf -y install git cargo clang-devel gcc make pkgconf-pkg-config \
+            'perl(FindBin)' 'perl(lib)' 'perl(File::Compare)' \
+            'perl(File::Copy)' 'perl(bigint)' 'perl(Time::HiRes)' \
+            'perl(IPC::Cmd)' 'perl(Pod::Html)' 'perl(Digest::SHA)' \
+            'perl(Module::Load::Conditional)' 'perl(File::Temp)' \
+            'perl(Test::Harness)' 'perl(Test::More)' 'perl(Math::BigInt)' \
+            'perl(Time::Piece)' zlib-devel sed sqlite-devel
+
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Resolve OpenSSL commit
+        id: ossl-setup
+        run: |
+          read -r COMMIT _ < <(git ls-remote \
+            https://github.com/openssl/openssl.git \
+            "refs/heads/${OPENSSL_BRANCH}")
+          if [ -z "${COMMIT}" ]; then
+            echo "Failed to resolve commit for OpenSSL branch ${OPENSSL_BRANCH}"
+            exit 1
+          fi
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "cacheid=${{ runner.os }}-ossl-fips-install-${OPENSSL_BRANCH}-${COMMIT}" >> "$GITHUB_OUTPUT"
+        shell: bash
+
+      - name: Restore OpenSSL install
+        uses: actions/cache/restore@v6
+        id: cache-ossl
+        with:
+          path: ${{ env.OPENSSL_PREFIX }}
+          key: ${{ steps.ossl-setup.outputs.cacheid }}
+
+      - name: Build and install OpenSSL with FIPS provider
+        if: ${{ steps.cache-ossl.outputs.cache-hit != 'true' }}
+        run: |
+          git clone --depth 1 --single-branch --branch "${OPENSSL_BRANCH}" \
+            https://github.com/openssl/openssl.git /tmp/openssl
+          cd /tmp/openssl
+          ./Configure \
+            --prefix="${OPENSSL_PREFIX}" \
+            --openssldir="${OPENSSL_PREFIX}/ssl" \
+            --libdir=lib64 \
+            enable-fips \
+            no-docs \
+            no-tests \
+            "-Wl,-rpath,${OPENSSL_PREFIX}/lib64"
+          make -j"$(nproc)"
+          make install_sw
+          make install_ssldirs
+          make install_fips
+
+      - name: Cache OpenSSL install
+        if: ${{ steps.cache-ossl.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.OPENSSL_PREFIX }}
+          key: ${{ steps.ossl-setup.outputs.cacheid }}
+
+      - name: Configure OpenSSL for FIPS mode
+        run: |
+          cat > "${OPENSSL_PREFIX}/ssl/openssl.cnf" <<EOF
+          config_diagnostics = 1
+          openssl_conf = openssl_init
+
+          .include ${OPENSSL_PREFIX}/ssl/fipsmodule.cnf
+
+          [openssl_init]
+          providers = provider_sect
+          alg_section = algorithm_sect
+
+          [provider_sect]
+          fips = fips_sect
+          base = base_sect
+
+          [base_sect]
+          activate = 1
+
+          [algorithm_sect]
+          default_properties = fips=yes
+          EOF
+
+          # Verify OpenSSL loads the FIPS provider and enforces fips=yes by default
+          unset OPENSSL_CONF
+          "${OPENSSL_PREFIX}/bin/openssl" version -a
+          "${OPENSSL_PREFIX}/bin/openssl" list -providers
+          "${OPENSSL_PREFIX}/bin/openssl" list -providers | grep -q "OpenSSL FIPS Provider"
+          echo -n "fips-check" | "${OPENSSL_PREFIX}/bin/openssl" dgst -sha256
+          if echo -n "fips-check" | "${OPENSSL_PREFIX}/bin/openssl" dgst -md5 2>/dev/null; then
+            echo "ERROR: Non-FIPS algorithm (MD5) succeeded in FIPS mode"
+            exit 1
+          fi
+
+      - name: Generate lock file
+        run: cargo generate-lockfile
+
+      - name: Cache Rust dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-fips-mode-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build & test
+        run: |
+          export CC=clang
+          export PATH="${OPENSSL_PREFIX}/bin:${PATH}"
+          export PKG_CONFIG_PATH="${OPENSSL_PREFIX}/lib64/pkgconfig"
+          export RUSTFLAGS="-C link-arg=-Wl,-rpath,${OPENSSL_PREFIX}/lib64"
+
+          FEATURES="standard,dynamic,pqc"
+          OPTS="--no-default-features"
+
+          # create a bogus configuration file to make sure it is not used during tests
+          mkdir -p ~/.config/kryoptic/
+          cp testdata/test.conf ~/.config/kryoptic/token.conf
+
+          # BUILD
+          cargo build -vv $OPTS --features "$FEATURES"
+
+          TEST_PKCS11_MODULE="${PWD}/target/debug/libkryoptic_pkcs11.so"
+          ldd "${TEST_PKCS11_MODULE}"
+          ldd "${TEST_PKCS11_MODULE}" | grep -q "${OPENSSL_PREFIX}/lib64/libcrypto.so"
+          export TEST_PKCS11_MODULE
+
+          # TEST
+          cargo test --workspace -vv $OPTS --features "$FEATURES"
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: Build logs fips-mode
+          path: |
+            target/debug/build/*/output
