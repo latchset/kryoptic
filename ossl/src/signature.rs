@@ -7,7 +7,7 @@
 use std::ffi::{c_char, c_int, CStr};
 
 use crate::bindings::*;
-use crate::digest::{digest_to_string, DigestAlg};
+use crate::digest::{digest_to_string, DigestAlg, OsslDigest};
 use crate::pkey::{EvpPkey, EvpPkeyCtx};
 use crate::{
     cstr, trace_ossl, Error, ErrorKind, OsslContext, OsslParam,
@@ -134,30 +134,79 @@ fn sigalg_is_oneshot(alg: SigAlg) -> bool {
     }
 }
 
-/// Helper that indicates if a signature algorithm should use legacy apis
-fn sigalg_uses_legacy_api(alg: SigAlg) -> bool {
-    #[cfg(not(ossl_v350))]
-    match alg {
-        SigAlg::Ecdsa | SigAlg::Rsa | SigAlg::RsaPss | SigAlg::RsaNoPad => {
-            false
-        }
-        SigAlg::Mldsa44 | SigAlg::Mldsa65 | SigAlg::Mldsa87 => false,
-        SigAlg::SlhdsaSha2_128s
-        | SigAlg::SlhdsaShake128s
-        | SigAlg::SlhdsaSha2_128f
-        | SigAlg::SlhdsaShake128f
-        | SigAlg::SlhdsaSha2_192s
-        | SigAlg::SlhdsaShake192s
-        | SigAlg::SlhdsaSha2_192f
-        | SigAlg::SlhdsaShake192f
-        | SigAlg::SlhdsaSha2_256s
-        | SigAlg::SlhdsaShake256s
-        | SigAlg::SlhdsaSha2_256f
-        | SigAlg::SlhdsaShake256f => false,
-        _ => true,
+/// Helper to check if an `EVP_SIGNATURE` can be fetched by name
+fn evp_signature_available(
+    ctx: &OsslContext,
+    name: &CStr,
+    propq: *const c_char,
+) -> bool {
+    let ptr = unsafe {
+        ERR_set_mark();
+        let p = EVP_SIGNATURE_fetch(ctx.ptr(), name.as_ptr(), propq);
+        ERR_pop_to_mark();
+        p
+    };
+
+    if ptr.is_null() {
+        false
+    } else {
+        unsafe { EVP_SIGNATURE_free(ptr) };
+        true
     }
-    #[cfg(ossl_v350)]
+}
+
+/// Helper to check if an `EVP_PKEY` type is available by name
+fn evp_pkey_available(
+    ctx: &OsslContext,
+    name: &CStr,
+    propq: *const c_char,
+) -> bool {
+    let ptr = unsafe {
+        ERR_set_mark();
+        let p = EVP_PKEY_CTX_new_from_name(ctx.ptr(), name.as_ptr(), propq);
+        ERR_pop_to_mark();
+        p
+    };
+
+    if ptr.is_null() {
+        false
+    } else {
+        unsafe { EVP_PKEY_CTX_free(ptr) };
+        true
+    }
+}
+
+/// Helper that indicates if a signature algorithm is post-quantum and only
+/// supports the modern EVP_SIGNATURE message API
+fn sigalg_is_pqc(alg: SigAlg) -> bool {
+    matches!(
+        alg,
+        SigAlg::Mldsa44
+            | SigAlg::Mldsa65
+            | SigAlg::Mldsa87
+            | SigAlg::SlhdsaSha2_128s
+            | SigAlg::SlhdsaShake128s
+            | SigAlg::SlhdsaSha2_128f
+            | SigAlg::SlhdsaShake128f
+            | SigAlg::SlhdsaSha2_192s
+            | SigAlg::SlhdsaShake192s
+            | SigAlg::SlhdsaSha2_192f
+            | SigAlg::SlhdsaShake192f
+            | SigAlg::SlhdsaSha2_256s
+            | SigAlg::SlhdsaShake256s
+            | SigAlg::SlhdsaSha2_256f
+            | SigAlg::SlhdsaShake256f
+    )
+}
+
+/// Helper that indicates if a signature algorithm should use legacy apis
+fn sigalg_uses_legacy_api(ctx: &OsslContext, alg: SigAlg) -> bool {
+    if sigalg_is_oneshot(alg) || sigalg_is_pqc(alg) {
+        return false;
+    }
+
     match alg {
+        /* RSA-PSS with digest always uses legacy APIs */
         SigAlg::RsaPssSha1
         | SigAlg::RsaPssSha2_224
         | SigAlg::RsaPssSha2_256
@@ -166,8 +215,15 @@ fn sigalg_uses_legacy_api(alg: SigAlg) -> bool {
         | SigAlg::RsaPssSha3_224
         | SigAlg::RsaPssSha3_256
         | SigAlg::RsaPssSha3_384
-        | SigAlg::RsaPssSha3_512 => true,
-        _ => false,
+        | SigAlg::RsaPssSha3_512 => return true,
+        _ => (),
+    }
+
+    if cfg!(ossl_v350) {
+        let name = sigalg_to_ossl_name(alg);
+        !evp_signature_available(ctx, name, ctx.sigalg_propq_ptr(alg))
+    } else {
+        true
     }
 }
 
@@ -319,6 +375,64 @@ fn sigalg_to_ossl_name(alg: SigAlg) -> &'static CStr {
     }
 }
 
+/// Helper to return the OpenSSL EVP_PKEY type name for a SigAlg
+fn sigalg_to_pkey_name(alg: SigAlg) -> Option<&'static CStr> {
+    match alg {
+        SigAlg::Ecdsa
+        | SigAlg::EcdsaSha1
+        | SigAlg::EcdsaSha2_224
+        | SigAlg::EcdsaSha2_256
+        | SigAlg::EcdsaSha2_384
+        | SigAlg::EcdsaSha2_512
+        | SigAlg::EcdsaSha3_224
+        | SigAlg::EcdsaSha3_256
+        | SigAlg::EcdsaSha3_384
+        | SigAlg::EcdsaSha3_512 => Some(c"EC"),
+        SigAlg::Ed25519 | SigAlg::Ed25519ctx | SigAlg::Ed25519ph => {
+            Some(ED25519_NAME)
+        }
+        SigAlg::Ed448 | SigAlg::Ed448ph => Some(ED448_NAME),
+        SigAlg::Rsa
+        | SigAlg::RsaNoPad
+        | SigAlg::RsaSha1
+        | SigAlg::RsaSha2_224
+        | SigAlg::RsaSha2_256
+        | SigAlg::RsaSha2_384
+        | SigAlg::RsaSha2_512
+        | SigAlg::RsaSha3_224
+        | SigAlg::RsaSha3_256
+        | SigAlg::RsaSha3_384
+        | SigAlg::RsaSha3_512
+        | SigAlg::RsaPss
+        | SigAlg::RsaPssSha1
+        | SigAlg::RsaPssSha2_224
+        | SigAlg::RsaPssSha2_256
+        | SigAlg::RsaPssSha2_384
+        | SigAlg::RsaPssSha2_512
+        | SigAlg::RsaPssSha3_224
+        | SigAlg::RsaPssSha3_256
+        | SigAlg::RsaPssSha3_384
+        | SigAlg::RsaPssSha3_512 => Some(RSA_NAME),
+        #[cfg(feature = "rfc9580")]
+        SigAlg::Dsa => Some(DSA_NAME),
+        SigAlg::Mldsa44
+        | SigAlg::Mldsa65
+        | SigAlg::Mldsa87
+        | SigAlg::SlhdsaSha2_128s
+        | SigAlg::SlhdsaShake128s
+        | SigAlg::SlhdsaSha2_128f
+        | SigAlg::SlhdsaShake128f
+        | SigAlg::SlhdsaSha2_192s
+        | SigAlg::SlhdsaShake192s
+        | SigAlg::SlhdsaSha2_192f
+        | SigAlg::SlhdsaShake192f
+        | SigAlg::SlhdsaSha2_256s
+        | SigAlg::SlhdsaShake256s
+        | SigAlg::SlhdsaSha2_256f
+        | SigAlg::SlhdsaShake256f => None,
+    }
+}
+
 #[cfg(not(ossl_v350))]
 fn mldsa_to_evp_type(_alg: SigAlg) -> Result<c_int, Error> {
     Err(Error::new(ErrorKind::BadArg))
@@ -421,58 +535,79 @@ pub fn sigalg_to_evp_type(alg: SigAlg) -> Result<c_int, Error> {
 
 /// Checks if a signature algorithm is available
 pub fn available(ctx: &OsslContext, alg: SigAlg) -> bool {
-    let name = sigalg_to_ossl_name(alg);
-    let ptr = unsafe {
-        ERR_set_mark();
-        let p = EVP_SIGNATURE_fetch(
-            ctx.ptr(),
-            name.as_ptr(),
-            ctx.sigalg_propq_ptr(alg),
-        );
-        ERR_pop_to_mark();
-        p
-    };
+    if sigalg_is_oneshot(alg) {
+        let name = match sigalg_to_pkey_name(alg) {
+            Some(n) => n,
+            None => return false,
+        };
+        return evp_pkey_available(ctx, name, ctx.sigalg_propq_ptr(alg));
+    }
 
-    if ptr.is_null() {
-        false
-    } else {
-        unsafe { EVP_SIGNATURE_free(ptr) };
-        true
+    if sigalg_is_pqc(alg) {
+        let name = sigalg_to_ossl_name(alg);
+        return evp_signature_available(ctx, name, ctx.sigalg_propq_ptr(alg));
+    }
+
+    if !sigalg_uses_legacy_api(ctx, alg) {
+        /* sigalg_uses_legacy_api() already confirmed that the combined
+         * EVP_SIGNATURE algorithm is fetchable in this context */
+        return true;
+    }
+
+    /* Legacy API path: check the key type and associated digest */
+    match alg {
+        SigAlg::Ed25519ctx | SigAlg::Ed25519ph | SigAlg::Ed448ph => {
+            if !cfg!(ossl_v320) {
+                return false;
+            }
+        }
+        _ => (),
+    }
+    let name = match sigalg_to_pkey_name(alg) {
+        Some(n) => n,
+        None => return false,
+    };
+    if !evp_pkey_available(ctx, name, ctx.sigalg_propq_ptr(alg)) {
+        return false;
+    }
+    match sigalg_to_digest(alg) {
+        Some(digest) => OsslDigest::available(ctx, digest),
+        None => true,
     }
 }
 
-/// Helper that returns the OpenSSL digest name associated to a sigalg
+/// Helper that returns the DigestAlg associated to a sigalg
 ///
 /// note, that this is relevant only for the mechanism using legacy API
-fn sigalg_to_digest_ptr(alg: SigAlg) -> *const c_char {
+fn sigalg_to_digest(alg: SigAlg) -> Option<DigestAlg> {
     match alg {
         SigAlg::EcdsaSha1 | SigAlg::RsaSha1 | SigAlg::RsaPssSha1 => {
-            cstr!(OSSL_DIGEST_NAME_SHA1).as_ptr()
+            Some(DigestAlg::Sha1)
         }
         SigAlg::EcdsaSha2_224
         | SigAlg::RsaSha2_224
-        | SigAlg::RsaPssSha2_224 => cstr!(OSSL_DIGEST_NAME_SHA2_224).as_ptr(),
+        | SigAlg::RsaPssSha2_224 => Some(DigestAlg::Sha2_224),
         SigAlg::EcdsaSha2_256
         | SigAlg::RsaSha2_256
-        | SigAlg::RsaPssSha2_256 => cstr!(OSSL_DIGEST_NAME_SHA2_256).as_ptr(),
+        | SigAlg::RsaPssSha2_256 => Some(DigestAlg::Sha2_256),
         SigAlg::EcdsaSha2_384
         | SigAlg::RsaSha2_384
-        | SigAlg::RsaPssSha2_384 => cstr!(OSSL_DIGEST_NAME_SHA2_384).as_ptr(),
+        | SigAlg::RsaPssSha2_384 => Some(DigestAlg::Sha2_384),
         SigAlg::EcdsaSha2_512
         | SigAlg::RsaSha2_512
-        | SigAlg::RsaPssSha2_512 => cstr!(OSSL_DIGEST_NAME_SHA2_512).as_ptr(),
+        | SigAlg::RsaPssSha2_512 => Some(DigestAlg::Sha2_512),
         SigAlg::EcdsaSha3_224
         | SigAlg::RsaSha3_224
-        | SigAlg::RsaPssSha3_224 => cstr!(OSSL_DIGEST_NAME_SHA3_224).as_ptr(),
+        | SigAlg::RsaPssSha3_224 => Some(DigestAlg::Sha3_224),
         SigAlg::EcdsaSha3_256
         | SigAlg::RsaSha3_256
-        | SigAlg::RsaPssSha3_256 => cstr!(OSSL_DIGEST_NAME_SHA3_256).as_ptr(),
+        | SigAlg::RsaPssSha3_256 => Some(DigestAlg::Sha3_256),
         SigAlg::EcdsaSha3_384
         | SigAlg::RsaSha3_384
-        | SigAlg::RsaPssSha3_384 => cstr!(OSSL_DIGEST_NAME_SHA3_384).as_ptr(),
+        | SigAlg::RsaPssSha3_384 => Some(DigestAlg::Sha3_384),
         SigAlg::EcdsaSha3_512
         | SigAlg::RsaSha3_512
-        | SigAlg::RsaPssSha3_512 => cstr!(OSSL_DIGEST_NAME_SHA3_512).as_ptr(),
+        | SigAlg::RsaPssSha3_512 => Some(DigestAlg::Sha3_512),
         SigAlg::Mldsa44
         | SigAlg::Mldsa65
         | SigAlg::Mldsa87
@@ -496,9 +631,19 @@ fn sigalg_to_digest_ptr(alg: SigAlg) -> *const c_char {
         | SigAlg::SlhdsaShake192f
         | SigAlg::SlhdsaShake192s
         | SigAlg::SlhdsaShake256f
-        | SigAlg::SlhdsaShake256s => std::ptr::null(),
+        | SigAlg::SlhdsaShake256s => None,
         #[cfg(feature = "rfc9580")]
-        SigAlg::Dsa => std::ptr::null(),
+        SigAlg::Dsa => None,
+    }
+}
+
+/// Helper that returns the OpenSSL digest name associated to a sigalg
+///
+/// note, that this is relevant only for the mechanism using legacy API
+fn sigalg_to_digest_ptr(alg: SigAlg) -> *const c_char {
+    match sigalg_to_digest(alg) {
+        Some(d) => digest_to_string(d).as_ptr(),
+        None => std::ptr::null(),
     }
 }
 
@@ -805,6 +950,74 @@ pub fn slhdsa_params<'a>(
     return Ok(Some(params));
 }
 
+/// Ensures parameters required by the legacy `EVP_DigestSign`/`Verify`
+/// interface are present when taking the legacy path.
+///
+/// On OpenSSL 3.5+, `eddsa_params()` and `rsa_sig_params()` omit parameters
+/// that are implicit in the modern `EVP_SIGNATURE` message API. If a runtime
+/// provider lacks the combined `EVP_SIGNATURE` algorithm and we fall back to
+/// the legacy API, inject the missing parameter here so the legacy provider
+/// selects the intended variant or padding mode.
+fn legacy_sig_params<'a>(
+    alg: SigAlg,
+    params: Option<&'a OsslParam<'a>>,
+) -> Result<Option<OsslParam<'a>>, Error> {
+    match alg {
+        #[cfg(ossl_v320)]
+        SigAlg::Ed25519
+        | SigAlg::Ed25519ctx
+        | SigAlg::Ed25519ph
+        | SigAlg::Ed448
+        | SigAlg::Ed448ph => {
+            let instance_key = cstr!(OSSL_SIGNATURE_PARAM_INSTANCE);
+            let has_instance = match params {
+                Some(p) => p.has_param(instance_key)?,
+                None => false,
+            };
+            if !has_instance {
+                let mut builder = OsslParamBuilder::new();
+                if let Some(p) = params {
+                    builder.copy_params_from_ptr(p.as_ptr())?;
+                }
+                builder.add_const_c_string(
+                    instance_key,
+                    sigalg_to_ossl_name(alg),
+                )?;
+                return Ok(Some(builder.finalize()));
+            }
+        }
+        SigAlg::RsaSha1
+        | SigAlg::RsaSha2_224
+        | SigAlg::RsaSha2_256
+        | SigAlg::RsaSha2_384
+        | SigAlg::RsaSha2_512
+        | SigAlg::RsaSha3_224
+        | SigAlg::RsaSha3_256
+        | SigAlg::RsaSha3_384
+        | SigAlg::RsaSha3_512 => {
+            let pad_key = cstr!(OSSL_SIGNATURE_PARAM_PAD_MODE);
+            let has_pad = match params {
+                Some(p) => p.has_param(pad_key)?,
+                None => false,
+            };
+            if !has_pad {
+                let mut builder = OsslParamBuilder::new();
+                if let Some(p) = params {
+                    builder.copy_params_from_ptr(p.as_ptr())?;
+                }
+                builder.add_const_c_string(
+                    pad_key,
+                    cstr!(OSSL_PKEY_RSA_PAD_MODE_PKCSV15),
+                )?;
+                return Ok(Some(builder.finalize()));
+            }
+        }
+        _ => (),
+    }
+
+    Ok(None)
+}
+
 /// Maximum buffer size for accumulating data when emulating multi-part
 /// operations for OpenSSL versions that only support one-shot operations.
 const MAX_BUFFER_LEN: usize = 1024 * 1024;
@@ -894,10 +1107,12 @@ impl OsslSignature {
             return Ok(ctx);
         }
 
-        if sigalg_uses_legacy_api(alg) {
-            let params_ptr = match params {
-                Some(p) => p.as_ptr(),
-                None => std::ptr::null(),
+        if sigalg_uses_legacy_api(libctx, alg) {
+            let legacy_params = legacy_sig_params(alg, params)?;
+            let params_ptr = match (&legacy_params, params) {
+                (Some(p), _) => p.as_ptr(),
+                (None, Some(p)) => p.as_ptr(),
+                (None, None) => std::ptr::null(),
             };
             let digest_ptr = sigalg_to_digest_ptr(alg);
             #[cfg(not(feature = "fips"))]
@@ -1486,5 +1701,180 @@ impl OsslSignature {
 
         #[cfg(not(ossl_v350))]
         Err(Error::new(ErrorKind::WrapperError))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        available, legacy_sig_params, rsa_sig_params, sigalg_uses_legacy_api,
+        SigAlg,
+    };
+
+    #[cfg(not(feature = "fips"))]
+    #[test]
+    fn test_sigalg_available_and_legacy() {
+        let ctx = crate::OsslContext::new_lib_ctx_checked().unwrap();
+        unsafe { crate::bindings::ERR_clear_error() };
+
+        assert!(available(&ctx, SigAlg::Ecdsa));
+        assert!(available(&ctx, SigAlg::EcdsaSha2_256));
+        assert!(available(&ctx, SigAlg::Rsa));
+        assert!(available(&ctx, SigAlg::RsaNoPad));
+        assert!(available(&ctx, SigAlg::RsaPss));
+        assert!(available(&ctx, SigAlg::RsaSha2_256));
+        assert!(available(&ctx, SigAlg::RsaPssSha2_256));
+        assert!(available(&ctx, SigAlg::Ed25519));
+        assert!(available(&ctx, SigAlg::Ed448));
+
+        assert!(!sigalg_uses_legacy_api(&ctx, SigAlg::Ecdsa));
+        assert!(!sigalg_uses_legacy_api(&ctx, SigAlg::Rsa));
+        assert!(!sigalg_uses_legacy_api(&ctx, SigAlg::RsaNoPad));
+        assert!(!sigalg_uses_legacy_api(&ctx, SigAlg::RsaPss));
+        assert!(sigalg_uses_legacy_api(&ctx, SigAlg::RsaPssSha2_256));
+        assert!(!sigalg_uses_legacy_api(&ctx, SigAlg::Mldsa44));
+
+        #[cfg(ossl_v350)]
+        {
+            assert!(!sigalg_uses_legacy_api(&ctx, SigAlg::EcdsaSha2_256));
+            assert!(!sigalg_uses_legacy_api(&ctx, SigAlg::RsaSha2_256));
+            assert!(!sigalg_uses_legacy_api(&ctx, SigAlg::Ed25519));
+            assert!(!sigalg_uses_legacy_api(&ctx, SigAlg::Ed25519ctx));
+            assert!(!sigalg_uses_legacy_api(&ctx, SigAlg::Ed25519ph));
+            assert!(!sigalg_uses_legacy_api(&ctx, SigAlg::Ed448));
+            assert!(!sigalg_uses_legacy_api(&ctx, SigAlg::Ed448ph));
+            assert!(available(&ctx, SigAlg::Ed25519ctx));
+            assert!(available(&ctx, SigAlg::Ed25519ph));
+            assert!(available(&ctx, SigAlg::Ed448ph));
+            assert!(available(&ctx, SigAlg::Mldsa44));
+            assert!(available(&ctx, SigAlg::SlhdsaSha2_128s));
+        }
+
+        #[cfg(not(ossl_v350))]
+        {
+            assert!(sigalg_uses_legacy_api(&ctx, SigAlg::EcdsaSha2_256));
+            assert!(sigalg_uses_legacy_api(&ctx, SigAlg::RsaSha2_256));
+            assert!(sigalg_uses_legacy_api(&ctx, SigAlg::Ed25519));
+            assert!(!available(&ctx, SigAlg::Mldsa44));
+            assert!(!available(&ctx, SigAlg::SlhdsaSha2_128s));
+        }
+
+        assert_eq!(unsafe { crate::bindings::ERR_get_error() }, 0);
+
+        let null_ctx = crate::OsslContext::new_lib_ctx_checked().unwrap();
+        let null_prov = unsafe {
+            crate::bindings::OSSL_PROVIDER_load(
+                null_ctx.ptr(),
+                c"null".as_ptr(),
+            )
+        };
+        if !null_prov.is_null() {
+            assert!(sigalg_uses_legacy_api(&null_ctx, SigAlg::EcdsaSha2_256));
+            assert!(sigalg_uses_legacy_api(&null_ctx, SigAlg::RsaSha2_256));
+            assert!(sigalg_uses_legacy_api(&null_ctx, SigAlg::Ed25519));
+            assert!(!sigalg_uses_legacy_api(&null_ctx, SigAlg::Mldsa44));
+            assert!(!available(&null_ctx, SigAlg::Ecdsa));
+            assert!(!available(&null_ctx, SigAlg::EcdsaSha2_256));
+            assert!(!available(&null_ctx, SigAlg::Rsa));
+            assert!(!available(&null_ctx, SigAlg::RsaNoPad));
+            assert!(!available(&null_ctx, SigAlg::RsaPss));
+            assert!(!available(&null_ctx, SigAlg::RsaSha2_256));
+            assert!(!available(&null_ctx, SigAlg::RsaPssSha2_256));
+            assert!(!available(&null_ctx, SigAlg::Ed25519));
+            assert!(!available(&null_ctx, SigAlg::Mldsa44));
+            assert_eq!(unsafe { crate::bindings::ERR_get_error() }, 0);
+            unsafe { crate::bindings::OSSL_PROVIDER_unload(null_prov) };
+        }
+    }
+
+    #[cfg(not(feature = "fips"))]
+    #[test]
+    fn test_legacy_sig_params() {
+        use crate::bindings::{
+            OSSL_PKEY_RSA_PAD_MODE_PKCSV15, OSSL_SIGNATURE_PARAM_PAD_MODE,
+        };
+        use crate::cstr;
+
+        /* RSA with digest: on 3.5+, rsa_sig_params() returns None, so
+         * legacy_sig_params() injects PKCS#1 v1.5 pad-mode; if already
+         * present, legacy_sig_params() is a no-op. */
+        let rsa_p = rsa_sig_params(SigAlg::RsaSha2_256, &None).unwrap();
+        let legacy_rsa =
+            legacy_sig_params(SigAlg::RsaSha2_256, rsa_p.as_ref()).unwrap();
+        #[cfg(ossl_v350)]
+        {
+            let p = legacy_rsa.expect("expected injected RSA pad-mode");
+            assert_eq!(
+                p.get_utf8_string(cstr!(OSSL_SIGNATURE_PARAM_PAD_MODE))
+                    .unwrap(),
+                cstr!(OSSL_PKEY_RSA_PAD_MODE_PKCSV15)
+            );
+            assert!(legacy_sig_params(SigAlg::RsaSha2_256, Some(&p))
+                .unwrap()
+                .is_none());
+        }
+        #[cfg(not(ossl_v350))]
+        assert!(legacy_rsa.is_none());
+
+        /* ECDSA needs no extra legacy params */
+        assert!(legacy_sig_params(SigAlg::EcdsaSha2_256, None)
+            .unwrap()
+            .is_none());
+
+        /* EdDSA: ensure instance is injected on legacy fallback while
+         * preserving any context-string already in params. */
+        #[cfg(ossl_v320)]
+        {
+            use super::eddsa_params;
+            use crate::bindings::{
+                OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
+                OSSL_SIGNATURE_PARAM_INSTANCE,
+            };
+
+            let ph_p = eddsa_params(SigAlg::Ed25519ph, None).unwrap();
+            let legacy_ph =
+                legacy_sig_params(SigAlg::Ed25519ph, ph_p.as_ref()).unwrap();
+            #[cfg(ossl_v350)]
+            {
+                let p =
+                    legacy_ph.expect("expected injected Ed25519ph instance");
+                assert_eq!(
+                    p.get_utf8_string(cstr!(OSSL_SIGNATURE_PARAM_INSTANCE))
+                        .unwrap(),
+                    c"ED25519PH"
+                );
+                assert!(legacy_sig_params(SigAlg::Ed25519ph, Some(&p))
+                    .unwrap()
+                    .is_none());
+            }
+            #[cfg(not(ossl_v350))]
+            assert!(legacy_ph.is_none());
+
+            let ctx_bytes = b"test-ctx".to_vec();
+            let ctx_p =
+                eddsa_params(SigAlg::Ed25519ctx, Some(ctx_bytes.clone()))
+                    .unwrap();
+            let legacy_ctx =
+                legacy_sig_params(SigAlg::Ed25519ctx, ctx_p.as_ref()).unwrap();
+            #[cfg(ossl_v350)]
+            {
+                let p =
+                    legacy_ctx.expect("expected injected Ed25519ctx instance");
+                assert_eq!(
+                    p.get_utf8_string(cstr!(OSSL_SIGNATURE_PARAM_INSTANCE))
+                        .unwrap(),
+                    c"ED25519CTX"
+                );
+                assert_eq!(
+                    p.get_octet_string(cstr!(
+                        OSSL_SIGNATURE_PARAM_CONTEXT_STRING
+                    ))
+                    .unwrap(),
+                    ctx_bytes.as_slice()
+                );
+            }
+            #[cfg(not(ossl_v350))]
+            assert!(legacy_ctx.is_none());
+        }
     }
 }
