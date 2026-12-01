@@ -140,6 +140,10 @@ impl SignatureVerificationAlgorithm for OsslSigVerAlgorithm {
 
         Ok(())
     }
+
+    fn fips(&self) -> bool {
+        crate::fips() && available(osslctx(), self.sig_alg)
+    }
 }
 
 static ALL_ALGS: [OsslSigVerAlgorithm; 20] = [
@@ -264,9 +268,6 @@ pub fn supported_algorithms() -> WebPkiSupportedAlgorithms {
         let mut available_algs: Vec<
             &'static dyn SignatureVerificationAlgorithm,
         > = Vec::new();
-        /* OpenSSL up to 3.5 does not have signature names for RSA_PSS,
-         * so we just assume PSS is possible when the corresponding PKCS15
-         * algorithm is available */
         for alg in &ALL_ALGS {
             match alg.sig_alg {
                 SigAlg::Mldsa44
@@ -279,23 +280,11 @@ pub fn supported_algorithms() -> WebPkiSupportedAlgorithms {
                 | SigAlg::EcdsaSha2_512
                 | SigAlg::RsaSha2_256
                 | SigAlg::RsaSha2_384
-                | SigAlg::RsaSha2_512 => {
+                | SigAlg::RsaSha2_512
+                | SigAlg::RsaPssSha2_256
+                | SigAlg::RsaPssSha2_384
+                | SigAlg::RsaPssSha2_512 => {
                     if available(ctx, alg.sig_alg) {
-                        available_algs.push(alg);
-                    }
-                }
-                SigAlg::RsaPssSha2_256 => {
-                    if available(ctx, SigAlg::RsaSha2_256) {
-                        available_algs.push(alg);
-                    }
-                }
-                SigAlg::RsaPssSha2_384 => {
-                    if available(ctx, SigAlg::RsaSha2_384) {
-                        available_algs.push(alg);
-                    }
-                }
-                SigAlg::RsaPssSha2_512 => {
-                    if available(ctx, SigAlg::RsaSha2_512) {
                         available_algs.push(alg);
                     }
                 }
