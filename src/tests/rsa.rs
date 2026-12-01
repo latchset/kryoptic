@@ -1205,6 +1205,47 @@ fn test_rsa_encrypt_data_len_range() {
     testtokn.finalize();
 }
 
+/// An OAEP label length that comes without label data is refused instead
+/// of being taken as an empty label.
+#[test]
+#[parallel]
+fn test_rsa_oaep_label_without_data() {
+    let mut testtokn =
+        TestToken::initialized("test_rsa_oaep_label_without_data", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let (hpub, _) = ret_or_panic!(generate_key_pair(
+        session,
+        CKM_RSA_PKCS_KEY_PAIR_GEN,
+        &[(CKA_MODULUS_BITS, 2048)],
+        &[],
+        &[(CKA_TOKEN, false), (CKA_ENCRYPT, true)],
+        &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_RSA),],
+        &[],
+        &[(CKA_TOKEN, false), (CKA_DECRYPT, true)],
+    ));
+
+    let params = CK_RSA_PKCS_OAEP_PARAMS {
+        hashAlg: CKM_SHA256,
+        mgf: CKG_MGF1_SHA256,
+        source: CKZ_DATA_SPECIFIED,
+        pSourceData: std::ptr::null_mut(),
+        ulSourceDataLen: 8,
+    };
+    let mechanism: CK_MECHANISM = CK_MECHANISM {
+        mechanism: CKM_RSA_PKCS_OAEP,
+        pParameter: &params as *const _ as CK_VOID_PTR,
+        ulParameterLen: sizeof!(CK_RSA_PKCS_OAEP_PARAMS),
+    };
+    err_or_panic!(
+        encrypt(session, hpub, &[0x41u8; 16], &mechanism),
+        CKR_MECHANISM_PARAM_INVALID
+    );
+
+    testtokn.finalize();
+}
+
 /// C_Encrypt and C_Decrypt with a NULL output buffer ask for the size of the
 /// result. A raw RSA operation always produces k bytes, but the query used to
 /// fail with CKR_GENERAL_ERROR for CKM_RSA_X_509, so callers that size their

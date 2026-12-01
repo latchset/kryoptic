@@ -203,10 +203,15 @@ fn parse_enc_params(
                 }
                 CKZ_DATA_SPECIFIED => match params.ulSourceDataLen {
                     0 => None,
-                    _ => Some(bytes_to_vec(
-                        params.pSourceData,
-                        params.ulSourceDataLen as usize,
-                    )),
+                    _ => {
+                        if params.pSourceData.is_null() {
+                            return Err(CKR_MECHANISM_PARAM_INVALID)?;
+                        }
+                        Some(bytes_to_vec(
+                            params.pSourceData,
+                            params.ulSourceDataLen as usize,
+                        ))
+                    }
                 },
                 _ => return Err(CKR_MECHANISM_PARAM_INVALID)?,
             };
