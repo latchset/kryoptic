@@ -318,5 +318,13 @@ mod tests {
                     ossl::pkey::EvpPkeyType::MlKem1024
                 )
         );
+
+        let sig_algs = verify::supported_algorithms();
+        assert!(!sig_algs.all.is_empty());
+        for alg in sig_algs.all {
+            assert_eq!(alg.fips(), fips());
+        }
+        assert_eq!(sig_algs.fips(), fips());
+        assert_eq!(default_provider().fips(), fips());
     }
 }
