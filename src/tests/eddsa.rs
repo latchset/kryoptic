@@ -801,17 +801,55 @@ fn test_eddsa_invalid_params() {
         ok
     );
 
-    /* Ed25519ctx is selected by a phFlag that is not CK_TRUE and requires a
-     * non-empty context (FIPS builds do not have it at all) */
+    /* Ed25519ctx is selected by a phFlag that is not CK_TRUE and a
+     * context (FIPS builds do not have it at all) */
     assert_eq!(
         eddsa_params_rv(session, pub25519, pri25519, CK_FALSE, &ctx255),
         if cfg!(feature = "fips") { invalid } else { ok }
     );
-    for ph in [CK_FALSE, 2, 255] {
-        assert_eq!(
-            eddsa_params_rv(session, pub25519, pri25519, ph, &[]),
-            invalid
-        );
+
+    /* Without a context it is plain Ed25519, the same as no parameters */
+    assert_eq!(
+        eddsa_params_rv(session, pub25519, pri25519, CK_FALSE, &[]),
+        ok
+    );
+    let data = "EdDSA context length test".as_bytes();
+    let plain = CK_MECHANISM {
+        mechanism: CKM_EDDSA,
+        pParameter: std::ptr::null_mut(),
+        ulParameterLen: 0,
+    };
+    let params = CK_EDDSA_PARAMS {
+        phFlag: CK_FALSE,
+        pContextData: std::ptr::null_mut(),
+        ulContextDataLen: 0,
+    };
+    let empty_ctx = CK_MECHANISM {
+        mechanism: CKM_EDDSA,
+        pParameter: void_ptr!(&params),
+        ulParameterLen: sizeof!(CK_EDDSA_PARAMS),
+    };
+    assert_eq!(
+        sig_gen(session, pri25519, data, &empty_ctx).expect("sign failed"),
+        sig_gen(session, pri25519, data, &plain).expect("sign failed")
+    );
+
+    /* A context length without context data */
+    let params = CK_EDDSA_PARAMS {
+        phFlag: CK_FALSE,
+        pContextData: std::ptr::null_mut(),
+        ulContextDataLen: 5,
+    };
+    let null_ctx = CK_MECHANISM {
+        mechanism: CKM_EDDSA,
+        pParameter: void_ptr!(&params),
+        ulParameterLen: sizeof!(CK_EDDSA_PARAMS),
+    };
+    for hpri in [pri25519, pri448] {
+        match sig_gen(session, hpri, data, &null_ctx) {
+            Ok(_) => panic!("a NULL context with a length was accepted"),
+            Err(e) => assert_eq!(e.rv(), CKR_MECHANISM_PARAM_INVALID),
+        }
     }
 
     testtokn.finalize();

@@ -50,18 +50,27 @@ fn parse_params(
     let ctx = match params.ulContextDataLen {
         0 => None,
         /* RFC 8032 limits the context to 255 octets */
-        1..=255 => Some(bytes_to_vec(
-            params.pContextData,
-            params.ulContextDataLen as usize,
-        )),
+        1..=255 => {
+            if params.pContextData.is_null() {
+                return Err(CKR_MECHANISM_PARAM_INVALID)?;
+            }
+            Some(bytes_to_vec(
+                params.pContextData,
+                params.ulContextDataLen as usize,
+            ))
+        }
         _ => return Err(CKR_MECHANISM_PARAM_INVALID)?,
     };
     if outlen == OUTLEN_ED25519 {
         if params.phFlag == CK_TRUE {
             return Ok((SigAlg::Ed25519ph, ctx));
         } else {
-            /* Ed25519ctx needs a non-empty context (RFC 8032 5.1) */
-            if cfg!(feature = "fips") || ctx.is_none() {
+            /* Without a context this is plain Ed25519: RFC 8032 has no
+             * Ed25519ctx with an empty context */
+            if ctx.is_none() {
+                return Ok((SigAlg::Ed25519, None));
+            }
+            if cfg!(feature = "fips") {
                 return Err(CKR_MECHANISM_PARAM_INVALID)?;
             } else {
                 return Ok((SigAlg::Ed25519ctx, ctx));
