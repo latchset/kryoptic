@@ -201,28 +201,58 @@ fn tls13_cipher_suites() -> &'static [rustls::Tls13CipherSuite] {
 
 fn supported_cipher_suites() -> Vec<SupportedCipherSuite> {
     let mut suites = Vec::with_capacity(9);
+    let in_fips = fips();
 
     for suite in tls13_cipher_suites() {
-        suites.push(SupportedCipherSuite::Tls13(&suite));
+        if in_fips && !suite.aead_alg.fips() {
+            continue;
+        }
+        suites.push(SupportedCipherSuite::Tls13(suite));
     }
 
     #[cfg(feature = "tls12")]
     {
         for suite in tls12_cipher_suites() {
-            suites.push(SupportedCipherSuite::Tls12(&suite));
+            if in_fips && !suite.aead_alg.fips() {
+                continue;
+            }
+            suites.push(SupportedCipherSuite::Tls12(suite));
         }
     }
 
     suites
 }
 
-pub(crate) fn fips() -> bool {
+pub fn fips() -> bool {
     osslctx().fips_is_enabled()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_chacha20_poly1305_fips() {
+        if fips() {
+            for suite in supported_cipher_suites() {
+                assert_ne!(
+                    suite.suite(),
+                    CipherSuite::TLS13_CHACHA20_POLY1305_SHA256
+                );
+                #[cfg(feature = "tls12")]
+                {
+                    assert_ne!(
+                        suite.suite(),
+                        CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+                    );
+                    assert_ne!(
+                        suite.suite(),
+                        CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_aead_fips() {

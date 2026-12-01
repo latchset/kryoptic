@@ -1,18 +1,45 @@
 use rustls::{ClientConfig, ClientConnection};
+use rustls_ossl::fips;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime};
 
 mod common;
 
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn run_openssl_server_basic(
     key_args: &[&str],
     version: &'static rustls::SupportedProtocolVersion,
     cipher_filter: &str,
+    expect_failure: bool,
 ) {
+    let mut provider = rustls_ossl::default_provider();
+    provider
+        .cipher_suites
+        .retain(|cs| format!("{:?}", cs.suite()).contains(cipher_filter));
+    if expect_failure {
+        assert!(
+            provider.cipher_suites.is_empty(),
+            "Expected no cipher suites to match filter"
+        );
+        return;
+    }
+    assert!(
+        !provider.cipher_suites.is_empty(),
+        "No cipher suites matched filter"
+    );
+
     let dir = std::env::temp_dir().join(format!(
         "rustls_ossl_test_{}_{}",
         std::process::id(),
@@ -58,22 +85,24 @@ fn run_openssl_server_basic(
     drop(listener);
 
     // Start OpenSSL server
-    let mut server = Command::new("openssl")
-        .current_dir(&dir)
-        .args(&[
-            "s_server",
-            "-key",
-            key_path.to_str().unwrap(),
-            "-cert",
-            cert_path.to_str().unwrap(),
-            "-accept",
-            &port.to_string(),
-            "-WWW",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("failed to run openssl s_server");
+    let _server = ChildGuard(
+        Command::new("openssl")
+            .current_dir(&dir)
+            .args(&[
+                "s_server",
+                "-key",
+                key_path.to_str().unwrap(),
+                "-cert",
+                cert_path.to_str().unwrap(),
+                "-accept",
+                &port.to_string(),
+                "-WWW",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("failed to run openssl s_server"),
+    );
 
     // Wait for the server to be ready
     let mut connected = false;
@@ -91,15 +120,6 @@ fn run_openssl_server_basic(
     let mut reader = std::io::BufReader::new(cert_file);
     let cert = rustls_pemfile::certs(&mut reader).next().unwrap().unwrap();
 
-    // Use the rustls ossl module as CryptoProvider
-    let mut provider = rustls_ossl::default_provider();
-    provider
-        .cipher_suites
-        .retain(|cs| format!("{:?}", cs.suite()).contains(cipher_filter));
-    assert!(
-        !provider.cipher_suites.is_empty(),
-        "No cipher suites matched filter"
-    );
     let provider = Arc::new(provider);
     let verifier = common::PinnedSelfSignedVerifier::new(cert.into_owned());
 
@@ -133,7 +153,7 @@ fn run_openssl_server_basic(
     );
 
     // Ensure we can properly kill the process and clean up
-    server.kill().unwrap();
+    drop(_server);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -149,6 +169,7 @@ macro_rules! test_openssl_server_basic {
                     $args,
                     &rustls::version::TLS12,
                     "AES_128",
+                    false,
                 );
             }
 
@@ -159,6 +180,7 @@ macro_rules! test_openssl_server_basic {
                     $args,
                     &rustls::version::TLS12,
                     "AES_256",
+                    false,
                 );
             }
 
@@ -169,6 +191,7 @@ macro_rules! test_openssl_server_basic {
                     $args,
                     &rustls::version::TLS12,
                     "CHACHA20",
+                    fips(),
                 );
             }
 
@@ -178,6 +201,7 @@ macro_rules! test_openssl_server_basic {
                     $args,
                     &rustls::version::TLS13,
                     "AES_128",
+                    false,
                 );
             }
 
@@ -187,6 +211,7 @@ macro_rules! test_openssl_server_basic {
                     $args,
                     &rustls::version::TLS13,
                     "AES_256",
+                    false,
                 );
             }
 
@@ -196,6 +221,7 @@ macro_rules! test_openssl_server_basic {
                     $args,
                     &rustls::version::TLS13,
                     "CHACHA20",
+                    fips(),
                 );
             }
         }
