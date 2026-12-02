@@ -206,12 +206,28 @@ fn test_dsa_1k() {
     );
 }
 
+fn assert_dsa_q_len(key: &EvpPkey, expected_len: usize) {
+    match key.export_public().unwrap() {
+        PkeyData::Dsa(dsa) => assert_eq!(dsa.q.len(), expected_len),
+        _ => panic!("Expected DSA key"),
+    }
+}
+
 #[test]
 #[parallel]
 fn test_dsa_generate() {
     // Generate a key pair
     let mut key =
         EvpPkey::generate(test_ossl_context(), EvpPkeyType::Dsa(3072)).unwrap();
+    assert_dsa_q_len(&key, 32);
+
+    let key1024 =
+        EvpPkey::generate(test_ossl_context(), EvpPkeyType::Dsa(1024)).unwrap();
+    assert_dsa_q_len(&key1024, 20);
+
+    let key2048 =
+        EvpPkey::generate(test_ossl_context(), EvpPkeyType::Dsa(2048)).unwrap();
+    assert_dsa_q_len(&key2048, 32);
 
     // Sample data to sign.
     let data = b"some sample data to sign";
