@@ -128,6 +128,7 @@ pub enum EvpPkeyType {
 fn pkey_type_to_params(
     pt: &EvpPkeyType,
     params: &mut OsslParamBuilder,
+    generate: bool,
 ) -> Result<&'static CStr, Error> {
     let name = match pt {
         EvpPkeyType::Ffdhe2048 => {
@@ -266,18 +267,26 @@ fn pkey_type_to_params(
         EvpPkeyType::SlhdsaShake256s => c"SLH-DSA-SHAKE-256s",
         EvpPkeyType::Rsa(size, exp) => {
             params.add_bn(cstr!(OSSL_PKEY_PARAM_RSA_E), &exp)?;
-            params.add_owned_uint(
-                cstr!(OSSL_PKEY_PARAM_RSA_BITS),
-                c_uint::try_from(*size)?,
-            )?;
+            if generate {
+                params.add_owned_uint(
+                    cstr!(OSSL_PKEY_PARAM_RSA_BITS),
+                    c_uint::try_from(*size)?,
+                )?;
+            }
             c"RSA"
         }
         #[cfg(feature = "rfc9580")]
         EvpPkeyType::Dsa(pbits) => {
-            params.add_owned_uint(
-                cstr!(OSSL_PKEY_PARAM_FFC_PBITS),
-                c_uint::try_from(*pbits)?,
-            )?;
+            if generate {
+                params.add_owned_uint(
+                    cstr!(OSSL_PKEY_PARAM_FFC_PBITS),
+                    c_uint::try_from(*pbits)?,
+                )?;
+                // This is what the PGP ecosystem generally expects
+                let qbits: c_uint = if *pbits <= 1024 { 160 } else { 256 };
+                params
+                    .add_owned_uint(cstr!(OSSL_PKEY_PARAM_FFC_QBITS), qbits)?;
+            }
             c"DSA"
         }
     };
@@ -1487,7 +1496,7 @@ impl EvpPkey {
         pkey_type: EvpPkeyType,
     ) -> Result<EvpPkey, Error> {
         let mut params_builder = OsslParamBuilder::new();
-        let name = pkey_type_to_params(&pkey_type, &mut params_builder)?;
+        let name = pkey_type_to_params(&pkey_type, &mut params_builder, true)?;
         let params = params_builder.finalize();
         let mut pctx = match pkey_type {
             #[cfg(feature = "rfc9580")]
@@ -1570,7 +1579,7 @@ impl EvpPkey {
         let mut params_builder = OsslParamBuilder::with_capacity(2);
         params_builder.zeroize = true;
 
-        let name = pkey_type_to_params(&pkey_type, &mut params_builder)?;
+        let name = pkey_type_to_params(&pkey_type, &mut params_builder, false)?;
 
         match pkey_type {
             EvpPkeyType::P256

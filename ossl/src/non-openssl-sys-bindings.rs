@@ -90,6 +90,7 @@ pub const OSSL_PKEY_PARAM_FFC_G: &[u8; 2] = b"g\0";
 pub const OSSL_PKEY_PARAM_FFC_P: &[u8; 2] = b"p\0";
 pub const OSSL_PKEY_PARAM_FFC_Q: &[u8; 2] = b"q\0";
 pub const OSSL_PKEY_PARAM_FFC_PBITS: &[u8; 6] = b"pbits\0";
+pub const OSSL_PKEY_PARAM_FFC_QBITS: &[u8; 6] = b"qbits\0";
 
 pub const OSSL_EXCHANGE_PARAM_KDF_OUTLEN: &[u8; 11] = b"kdf-outlen\0";
 pub const OSSL_EXCHANGE_PARAM_KDF_TYPE: &[u8; 9] = b"kdf-type\0";
