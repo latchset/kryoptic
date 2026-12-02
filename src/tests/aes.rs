@@ -348,7 +348,7 @@ fn test_aes_operations() {
             ulCounterBits: 9,
             cb: [
                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0x00, 0x00, 0x00, 0x00, 0x01, 0xFE,
+                0x00, 0x00, 0x00, 0x00, 0x01, 0xFF,
             ],
         };
         let mut mechanism: CK_MECHANISM = CK_MECHANISM {
@@ -5912,6 +5912,296 @@ fn test_aes_ccm_multipart_decrypt_length_query() {
         )));
         decrypted.extend(ret_or_panic!(decrypt_final(session)));
         assert_eq!(decrypted, plaintext, "first part of {} bytes", first);
+    }
+
+    testtokn.finalize();
+}
+
+#[test]
+#[parallel]
+fn test_aes_ctr_counter_overflow() {
+    let mut testtokn =
+        TestToken::initialized("test_aes_ctr_counter_overflow", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let key_bytes = [0u8; 32];
+    let handle = ret_or_panic!(import_object(
+        session,
+        CKO_SECRET_KEY,
+        &[(CKA_KEY_TYPE, CKK_AES)],
+        &[(CKA_VALUE, &key_bytes)],
+        &[(CKA_TOKEN, false), (CKA_ENCRYPT, true), (CKA_DECRYPT, true),],
+    ));
+
+    let top_cb = [0xFFu8; 16];
+    let zero_cb = [0x00u8; 16];
+    let expected_top_ks =
+        hex::decode("acdace8078a32b1a182bfa4987ca1347").unwrap();
+
+    /* 1. ulCounterBits == 128 at FF..FF (1 block left) */
+    {
+        let param = CK_AES_CTR_PARAMS {
+            ulCounterBits: 128,
+            cb: top_cb,
+        };
+        let mut mech = CK_MECHANISM {
+            mechanism: CKM_AES_CTR,
+            pParameter: void_ptr!(&param),
+            ulParameterLen: sizeof!(CK_AES_CTR_PARAMS),
+        };
+
+        /* One-shot 16 bytes (1 block) succeeds and round-trips */
+        let zeros16 = [0u8; 16];
+        let enc = ret_or_panic!(encrypt(session, handle, &zeros16, &mech));
+        assert_eq!(enc, expected_top_ks);
+        let dec = ret_or_panic!(decrypt(session, handle, &enc, &mech));
+        assert_eq!(dec, zeros16);
+
+        /* One-shot 17 bytes and 32 bytes fail on encrypt and decrypt */
+        for bad_len in [17usize, 32] {
+            let data = vec![0u8; bad_len];
+            err_or_panic!(
+                encrypt(session, handle, &data, &mech),
+                CKR_DATA_LEN_RANGE
+            );
+            err_or_panic!(
+                decrypt(session, handle, &data, &mech),
+                CKR_ENCRYPTED_DATA_LEN_RANGE
+            );
+        }
+
+        /* Multi-part: 16 bytes + final succeeds */
+        assert_eq!(fn_encrypt_init(session, &mut mech, handle), CKR_OK);
+        let enc_part = ret_or_panic!(encrypt_update(session, &zeros16));
+        assert_eq!(enc_part, expected_top_ks);
+        let enc_fin = ret_or_panic!(encrypt_final(session));
+        assert!(enc_fin.is_empty());
+
+        assert_eq!(fn_decrypt_init(session, &mut mech, handle), CKR_OK);
+        let dec_part = ret_or_panic!(decrypt_update(session, &enc_part));
+        assert_eq!(dec_part, zeros16);
+        let dec_fin = ret_or_panic!(decrypt_final(session));
+        assert!(dec_fin.is_empty());
+
+        /* Multi-part: 16 bytes + 1 byte overflows on 2nd update */
+        assert_eq!(fn_encrypt_init(session, &mut mech, handle), CKR_OK);
+        let _ = ret_or_panic!(encrypt_update(session, &zeros16));
+        err_or_panic!(encrypt_update(session, &[0u8; 1]), CKR_DATA_LEN_RANGE);
+
+        assert_eq!(fn_decrypt_init(session, &mut mech, handle), CKR_OK);
+        let _ = ret_or_panic!(decrypt_update(session, &enc_part));
+        err_or_panic!(
+            decrypt_update(session, &[0u8; 1]),
+            CKR_ENCRYPTED_DATA_LEN_RANGE
+        );
+
+        /* Multi-part partial blocks: 8 + 8 bytes fits in 1 block */
+        assert_eq!(fn_encrypt_init(session, &mut mech, handle), CKR_OK);
+        let mut enc_split =
+            ret_or_panic!(encrypt_update(session, &zeros16[..8]));
+        enc_split.extend(ret_or_panic!(encrypt_update(session, &zeros16[8..])));
+        enc_split.extend(ret_or_panic!(encrypt_final(session)));
+        assert_eq!(enc_split, expected_top_ks);
+
+        assert_eq!(fn_decrypt_init(session, &mut mech, handle), CKR_OK);
+        let mut dec_split =
+            ret_or_panic!(decrypt_update(session, &enc_split[..8]));
+        dec_split
+            .extend(ret_or_panic!(decrypt_update(session, &enc_split[8..])));
+        dec_split.extend(ret_or_panic!(decrypt_final(session)));
+        assert_eq!(dec_split, zeros16);
+
+        /* Multi-part partial blocks: 8 + 9 bytes overflows on 2nd update */
+        assert_eq!(fn_encrypt_init(session, &mut mech, handle), CKR_OK);
+        let _ = ret_or_panic!(encrypt_update(session, &[0u8; 8]));
+        err_or_panic!(encrypt_update(session, &[0u8; 9]), CKR_DATA_LEN_RANGE);
+
+        assert_eq!(fn_decrypt_init(session, &mut mech, handle), CKR_OK);
+        let _ = ret_or_panic!(decrypt_update(session, &[0u8; 8]));
+        err_or_panic!(
+            decrypt_update(session, &[0u8; 9]),
+            CKR_ENCRYPTED_DATA_LEN_RANGE
+        );
+
+        /* CKR_BUFFER_TOO_SMALL retry must not double-count blocks */
+        assert_eq!(fn_encrypt_init(session, &mut mech, handle), CKR_OK);
+        let mut short_out = [0u8; 4];
+        let mut out_len = short_out.len() as CK_ULONG;
+        assert_eq!(
+            fn_encrypt_update(
+                session,
+                zeros16.as_ptr() as *mut u8,
+                zeros16.len() as CK_ULONG,
+                short_out.as_mut_ptr(),
+                &mut out_len,
+            ),
+            CKR_BUFFER_TOO_SMALL
+        );
+        assert_eq!(out_len, 16);
+        let mut full_out = [0u8; 16];
+        assert_eq!(
+            fn_encrypt_update(
+                session,
+                zeros16.as_ptr() as *mut u8,
+                zeros16.len() as CK_ULONG,
+                full_out.as_mut_ptr(),
+                &mut out_len,
+            ),
+            CKR_OK
+        );
+        assert_eq!(full_out.as_slice(), expected_top_ks.as_slice());
+        let fin = ret_or_panic!(encrypt_final(session));
+        assert!(fin.is_empty());
+
+        assert_eq!(fn_decrypt_init(session, &mut mech, handle), CKR_OK);
+        let mut out_len = short_out.len() as CK_ULONG;
+        assert_eq!(
+            fn_decrypt_update(
+                session,
+                full_out.as_ptr() as *mut u8,
+                full_out.len() as CK_ULONG,
+                short_out.as_mut_ptr(),
+                &mut out_len,
+            ),
+            CKR_BUFFER_TOO_SMALL
+        );
+        assert_eq!(out_len, 16);
+        let mut dec_out = [0u8; 16];
+        assert_eq!(
+            fn_decrypt_update(
+                session,
+                full_out.as_ptr() as *mut u8,
+                full_out.len() as CK_ULONG,
+                dec_out.as_mut_ptr(),
+                &mut out_len,
+            ),
+            CKR_OK
+        );
+        assert_eq!(dec_out, zeros16);
+        let fin = ret_or_panic!(decrypt_final(session));
+        assert!(fin.is_empty());
+    }
+
+    /* 2. ulCounterBits == 128 at FF..FE (2 blocks left) and 00..00 (no limit) */
+    {
+        let mut fe_cb = [0xFFu8; 16];
+        fe_cb[15] = 0xFE;
+        let param = CK_AES_CTR_PARAMS {
+            ulCounterBits: 128,
+            cb: fe_cb,
+        };
+        let mech = CK_MECHANISM {
+            mechanism: CKM_AES_CTR,
+            pParameter: void_ptr!(&param),
+            ulParameterLen: sizeof!(CK_AES_CTR_PARAMS),
+        };
+
+        let data32 = [0x42u8; 32];
+        let enc = ret_or_panic!(encrypt(session, handle, &data32, &mech));
+        let dec = ret_or_panic!(decrypt(session, handle, &enc, &mech));
+        assert_eq!(dec, data32);
+
+        let data33 = [0x42u8; 33];
+        err_or_panic!(
+            encrypt(session, handle, &data33, &mech),
+            CKR_DATA_LEN_RANGE
+        );
+        err_or_panic!(
+            decrypt(session, handle, &data33, &mech),
+            CKR_ENCRYPTED_DATA_LEN_RANGE
+        );
+
+        let zero_param = CK_AES_CTR_PARAMS {
+            ulCounterBits: 128,
+            cb: zero_cb,
+        };
+        let zero_mech = CK_MECHANISM {
+            mechanism: CKM_AES_CTR,
+            pParameter: void_ptr!(&zero_param),
+            ulParameterLen: sizeof!(CK_AES_CTR_PARAMS),
+        };
+        let enc = ret_or_panic!(encrypt(session, handle, &data32, &zero_mech));
+        let dec = ret_or_panic!(decrypt(session, handle, &enc, &zero_mech));
+        assert_eq!(dec, data32);
+
+        /* Multi-part streaming with zero counter (unlimited) across partial blocks */
+        let mut stream_mech = zero_mech;
+        assert_eq!(fn_encrypt_init(session, &mut stream_mech, handle), CKR_OK);
+        let mut enc_stream =
+            ret_or_panic!(encrypt_update(session, &data32[..10]));
+        enc_stream
+            .extend(ret_or_panic!(encrypt_update(session, &data32[10..25])));
+        enc_stream
+            .extend(ret_or_panic!(encrypt_update(session, &data32[25..])));
+        enc_stream.extend(ret_or_panic!(encrypt_final(session)));
+        assert_eq!(enc_stream, enc);
+
+        assert_eq!(fn_decrypt_init(session, &mut stream_mech, handle), CKR_OK);
+        let mut dec_stream =
+            ret_or_panic!(decrypt_update(session, &enc_stream[..10]));
+        dec_stream.extend(ret_or_panic!(decrypt_update(
+            session,
+            &enc_stream[10..25]
+        )));
+        dec_stream
+            .extend(ret_or_panic!(decrypt_update(session, &enc_stream[25..])));
+        dec_stream.extend(ret_or_panic!(decrypt_final(session)));
+        assert_eq!(dec_stream, data32);
+    }
+
+    /* 3. Non-byte-aligned ulCounterBits (11 and 12 bits) */
+    for (bits, hi_byte) in [(11 as CK_ULONG, 0x07u8), (12 as CK_ULONG, 0x0Fu8)]
+    {
+        /* Max counter value (1 block remaining), with upper nonce bits set */
+        let mut cb = [0xFFu8; 16];
+        cb[14] = 0xF0 | hi_byte;
+        cb[15] = 0xFF;
+        let param = CK_AES_CTR_PARAMS {
+            ulCounterBits: bits,
+            cb,
+        };
+        let mech = CK_MECHANISM {
+            mechanism: CKM_AES_CTR,
+            pParameter: void_ptr!(&param),
+            ulParameterLen: sizeof!(CK_AES_CTR_PARAMS),
+        };
+
+        let data16 = [0x5Au8; 16];
+        let enc = ret_or_panic!(encrypt(session, handle, &data16, &mech));
+        let dec = ret_or_panic!(decrypt(session, handle, &enc, &mech));
+        assert_eq!(dec, data16);
+
+        let data17 = [0x5Au8; 17];
+        err_or_panic!(
+            encrypt(session, handle, &data17, &mech),
+            CKR_DATA_LEN_RANGE
+        );
+        err_or_panic!(
+            decrypt(session, handle, &data17, &mech),
+            CKR_ENCRYPTED_DATA_LEN_RANGE
+        );
+    }
+
+    /* 4. Invalid ulCounterBits (0 and 129) */
+    for bad_bits in [0 as CK_ULONG, 129 as CK_ULONG] {
+        let param = CK_AES_CTR_PARAMS {
+            ulCounterBits: bad_bits,
+            cb: zero_cb,
+        };
+        let mut mech = CK_MECHANISM {
+            mechanism: CKM_AES_CTR,
+            pParameter: void_ptr!(&param),
+            ulParameterLen: sizeof!(CK_AES_CTR_PARAMS),
+        };
+        assert_eq!(
+            fn_encrypt_init(session, &mut mech, handle),
+            CKR_MECHANISM_PARAM_INVALID
+        );
+        assert_eq!(
+            fn_decrypt_init(session, &mut mech, handle),
+            CKR_MECHANISM_PARAM_INVALID
+        );
     }
 
     testtokn.finalize();
