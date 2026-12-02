@@ -129,6 +129,8 @@ pub struct AesOperation {
     buffer: SecVec,
     /// Counter for blocks processed (used for CTR mode limits).
     blockctr: u128,
+    /// Partial block byte offset within the current CTR block (0..AES_BLOCK_SIZE).
+    ctr_rem: u8,
     /// Option to report fips indicator status
     #[cfg(feature = "fips")]
     fips_approval: FipsApproval,
@@ -261,38 +263,29 @@ impl AesOperation {
                 let iv = params.cb.to_vec();
                 let ctrbits = usize::try_from(params.ulCounterBits)
                     .map_err(|_| CKR_MECHANISM_PARAM_INVALID)?;
-                let mut maxblocks = 0u128;
-                if ctrbits < (AES_BLOCK_SIZE * 8) {
-                    /* FIXME: support arbitrary counterbits wrapping.
-                     * OpenSSL CTR mode is built to handle the whole IV
-                     * as a 128bit counter unconditionally.
-                     * For callers that want a smaller counterbit size all
-                     * we can do is to set a maximum number of blocks so
-                     * that the counter space does *not* wrap (because
-                     * openssl won't wrap it but proceed to increment the
-                     * octets part of the IV/Nonce). This means that for
-                     * applications that initialize the counter to a value
-                     * like 1 all will be fine, but application that
-                     * initialize the counter to a random value and expect
-                     * wrapping will see a failure instead of wrapping */
-                    maxblocks = (1 << ctrbits) - 1;
-                    let fulloctects = ctrbits / 8;
-                    let mut idx = 0;
-                    while fulloctects > idx {
-                        maxblocks -= u128::try_from(iv[15 - idx])? << (idx * 8);
-                        idx += 1;
-                    }
-                    let part = u128::try_from(ctrbits % 8)?;
-                    if part > 0 {
-                        maxblocks -=
-                            (u128::try_from(iv[15 - idx])? & part) << (idx * 8);
-                    }
-                    if maxblocks == 0 {
-                        return Err(CKR_MECHANISM_PARAM_INVALID)?;
-                    }
-                } else if ctrbits > (AES_BLOCK_SIZE * 8) {
+                if ctrbits == 0 || ctrbits > (AES_BLOCK_SIZE * 8) {
                     return Err(CKR_MECHANISM_PARAM_INVALID)?;
                 }
+                /* Per PKCS#11 (v2.40/v3.0 Section 2.1.7 CKM_AES_CTR), if the
+                 * counter increments past its maximum value (all counter bits
+                 * become 0), the counter has overflowed and operations must
+                 * return CKR_DATA_LEN_RANGE (or CKR_ENCRYPTED_DATA_LEN_RANGE).
+                 * Wrapping within the counter bit space is explicitly forbidden.
+                 * OpenSSL CTR mode treats the entire 128-bit block as a single
+                 * big-endian counter unconditionally, incrementing into the nonce
+                 * for ctrbits < 128 and wrapping FF..FF to 00..00 for ctrbits == 128.
+                 * We therefore compute the maximum number of blocks that can be
+                 * processed before overflow and enforce this limit to comply with
+                 * the PKCS#11 specification. */
+                let counter = u128::from_be_bytes(params.cb);
+                let maxblocks = if ctrbits == (AES_BLOCK_SIZE * 8) {
+                    /* 2^128 - counter; wraps to 0 iff counter == 0,
+                     * which means 2^128 blocks (effectively no limit). */
+                    (!counter).wrapping_add(1)
+                } else {
+                    let mask = (1u128 << ctrbits) - 1;
+                    (1u128 << ctrbits) - (counter & mask)
+                };
 
                 Ok(AesParams {
                     iv: AesIvData::simple(iv.into())?,
@@ -612,6 +605,7 @@ impl AesOperation {
             ctx: Some(ctx),
             buffer: SecVec::new(),
             blockctr: 0,
+            ctr_rem: 0,
             #[cfg(feature = "fips")]
             fips_approval: fips_approval,
         };
@@ -719,6 +713,24 @@ impl AesOperation {
     fn op_err(&mut self, err: CK_RV) -> error::Error {
         self.state = OpIntState::Finalized;
         error::Error::ck_rv(err)
+    }
+
+    /// Checks whether processing `len` additional bytes in CTR mode would
+    /// overflow the counter. Returns the updated `(blockctr, ctr_rem)` if
+    /// within limits, or `None` if it would overflow.
+    fn ctr_next_pos(&self, len: usize) -> Option<(u128, u8)> {
+        let total_rem = u128::from(self.ctr_rem) + (len as u128);
+        let add_blocks = total_rem / (AES_BLOCK_SIZE as u128);
+        let new_rem = (total_rem % (AES_BLOCK_SIZE as u128)) as u8;
+        let new_blocks = self.blockctr.checked_add(add_blocks)?;
+        if self.params.maxblocks != 0 {
+            let used_blocks =
+                new_blocks.checked_add(u128::from(new_rem > 0))?;
+            if used_blocks > self.params.maxblocks {
+                return None;
+            }
+        }
+        Some((new_blocks, new_rem))
     }
 
     /// Helper to set parameters for message based operations
@@ -985,6 +997,7 @@ impl AesOperation {
             ctx: None,
             buffer: SecVec::new(),
             blockctr: 0,
+            ctr_rem: 0,
             #[cfg(feature = "fips")]
             fips_approval: FipsApproval::init(),
         })
@@ -1053,6 +1066,7 @@ impl AesOperation {
             ctx: None,
             buffer: SecVec::new(),
             blockctr: 0,
+            ctr_rem: 0,
             #[cfg(feature = "fips")]
             fips_approval: FipsApproval::init(),
         })
@@ -1226,6 +1240,7 @@ impl Encryption for AesOperation {
         }
 
         let mut outlen = self.encryption_len(plain.len(), false)?;
+        let mut ctr_pos = None;
         match self.mech {
             CKM_AES_CTS => {
                 if plain.len() < AES_BLOCK_SIZE {
@@ -1258,15 +1273,10 @@ impl Encryption for AesOperation {
                 }
             }
             CKM_AES_CTR => {
-                if self.params.maxblocks != 0 {
-                    let reqblocks = ((plain.len() + AES_BLOCK_SIZE - 1)
-                        / AES_BLOCK_SIZE)
-                        as u128;
-                    if self.blockctr + reqblocks > self.params.maxblocks {
-                        return Err(self.op_err(CKR_DATA_LEN_RANGE));
-                    }
-                    self.blockctr += reqblocks;
-                }
+                ctr_pos = Some(
+                    self.ctr_next_pos(plain.len())
+                        .ok_or_else(|| self.op_err(CKR_DATA_LEN_RANGE))?,
+                );
             }
             CKM_AES_KEY_WRAP
             | CKM_AES_KEY_WRAP_KWP
@@ -1408,6 +1418,11 @@ impl Encryption for AesOperation {
             cipher_offset += outlen;
         }
 
+        if let Some((blocks, rem)) = ctr_pos {
+            self.blockctr = blocks;
+            self.ctr_rem = rem;
+        }
+
         #[cfg(feature = "fips")]
         self.fips_approval.update();
 
@@ -1489,15 +1504,7 @@ impl Encryption for AesOperation {
                 outlen = self.params.taglen;
                 ctx.get_tag(&mut cipher[..outlen])?;
             }
-            CKM_AES_CTR => {
-                self.state = OpIntState::Finalized;
-                if self.params.maxblocks > 0 {
-                    if self.blockctr >= self.params.maxblocks {
-                        self.state = OpIntState::Finalized;
-                        return Err(CKR_DATA_LEN_RANGE)?;
-                    }
-                }
-            }
+            CKM_AES_CTR => (),
             CKM_AES_CTS => (),
             #[cfg(not(feature = "fips"))]
             CKM_AES_CFB8 | CKM_AES_CFB1 | CKM_AES_CFB128 | CKM_AES_OFB => (),
@@ -1736,6 +1743,7 @@ impl Decryption for AesOperation {
             _ => (),
         }
 
+        let mut ctr_pos = None;
         let outlen = match self.mech {
             CKM_AES_CCM => {
                 let needlen = self.params.datalen + self.params.taglen;
@@ -1757,15 +1765,10 @@ impl Decryption for AesOperation {
                 self.params.datalen
             }
             CKM_AES_CTR => {
-                if self.params.maxblocks != 0 {
-                    let reqblocks = ((cipher.len() + AES_BLOCK_SIZE - 1)
-                        / AES_BLOCK_SIZE)
-                        as u128;
-                    if self.blockctr + reqblocks > self.params.maxblocks {
-                        return Err(self.op_err(CKR_ENCRYPTED_DATA_LEN_RANGE));
-                    }
-                    self.blockctr += reqblocks;
-                }
+                ctr_pos =
+                    Some(self.ctr_next_pos(cipher.len()).ok_or_else(|| {
+                        self.op_err(CKR_ENCRYPTED_DATA_LEN_RANGE)
+                    })?);
                 cipher.len()
             }
             CKM_AES_GCM => {
@@ -1982,6 +1985,11 @@ impl Decryption for AesOperation {
             plain_offset += outlen;
         }
 
+        if let Some((blocks, rem)) = ctr_pos {
+            self.blockctr = blocks;
+            self.ctr_rem = rem;
+        }
+
         match self.mech {
             CKM_AES_KEY_WRAP_KWP => {
                 if cipher.len() > plain.len() {
@@ -2089,13 +2097,7 @@ impl Decryption for AesOperation {
                     }
                 }
             }
-            CKM_AES_CTR => {
-                if self.params.maxblocks > 0 {
-                    if self.blockctr >= self.params.maxblocks {
-                        return Err(self.op_err(CKR_ENCRYPTED_DATA_LEN_RANGE))?;
-                    }
-                }
-            }
+            CKM_AES_CTR => (),
             CKM_AES_CTS => (),
             CKM_AES_ECB | CKM_AES_CBC => {
                 if self.buffer.len() != 0 {
