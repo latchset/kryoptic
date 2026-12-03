@@ -934,3 +934,73 @@ fn test_object_dedup() {
         td.finalize();
     }
 }
+
+/// A user (not the SO) must not be able to mark a key CKA_TRUSTED. PKCS#11 lets only the SO set
+/// it, so that CKA_WRAP_WITH_TRUSTED is a real restriction: without that, a user could wrap a
+/// protected key out under a trusted key of their own. CKA_TRUSTED is NeverSettable, which the
+/// create path already enforces; this guards the generation path, where a flag-set bug once let
+/// it through (C_GenerateKey / C_GenerateKeyPair).
+#[test]
+#[parallel]
+#[cfg(feature = "aes")]
+fn test_aes_trusted_not_settable_on_generate() {
+    let mut testtokn =
+        TestToken::initialized("test_aes_trusted_on_generate", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    err_or_panic!(
+        generate_key(
+            session,
+            CKM_AES_KEY_GEN,
+            std::ptr::null_mut(),
+            0,
+            &[(CKA_VALUE_LEN, 32)],
+            &[],
+            &[(CKA_WRAP, true), (CKA_TRUSTED, true)],
+        ),
+        CKR_ATTRIBUTE_TYPE_INVALID
+    );
+
+    /* The same generation without CKA_TRUSTED succeeds. */
+    let _ = ret_or_panic!(generate_key(
+        session,
+        CKM_AES_KEY_GEN,
+        std::ptr::null_mut(),
+        0,
+        &[(CKA_VALUE_LEN, 32)],
+        &[],
+        &[(CKA_WRAP, true)],
+    ));
+
+    testtokn.finalize();
+}
+
+/// The same guard for an RSA public key made by C_GenerateKeyPair: a trusted RSA key would be a
+/// usable transport KEK for a wrap-with-trusted key, so a user must not be able to mint one.
+#[test]
+#[parallel]
+#[cfg(feature = "rsa")]
+fn test_rsa_trusted_not_settable_on_generate() {
+    let mut testtokn =
+        TestToken::initialized("test_rsa_trusted_on_generate", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let public_exponent: Vec<u8> = vec![0x01, 0x00, 0x01];
+    err_or_panic!(
+        generate_key_pair(
+            session,
+            CKM_RSA_PKCS_KEY_PAIR_GEN,
+            &[(CKA_MODULUS_BITS, 2048)],
+            &[(CKA_PUBLIC_EXPONENT, public_exponent.as_slice())],
+            &[(CKA_WRAP, true), (CKA_TRUSTED, true)],
+            &[],
+            &[],
+            &[],
+        ),
+        CKR_ATTRIBUTE_TYPE_INVALID
+    );
+
+    testtokn.finalize();
+}
