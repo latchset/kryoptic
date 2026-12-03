@@ -109,18 +109,17 @@ pub(crate) trait KeyFactory: ObjectFactory {
         origin: KeyOrigin,
     ) -> Result<Object> {
         let (unacceptable, required) = match origin {
+            // Do not combine flags with `|` here; `ObjectAttr::is` uses `contains()`
+            // which evaluates as an AND operation rather than an OR, meaning
+            // combined flags will fail to match.
             KeyOrigin::Create => {
                 (OAFlags::NeverSettable, OAFlags::RequiredOnCreate)
             }
-            KeyOrigin::Generate(_) => (
-                OAFlags::SettableOnlyOnCreate | OAFlags::NeverSettable,
-                OAFlags::RequiredOnGenerate,
-            ),
+            KeyOrigin::Generate(_) => {
+                (OAFlags::NeverSettable, OAFlags::RequiredOnGenerate)
+            }
             KeyOrigin::Unwrap | KeyOrigin::Derive(_, _, _) | KeyOrigin::Kem => {
-                (
-                    OAFlags::SettableOnlyOnCreate | OAFlags::NeverSettable,
-                    OAFlags::AlwaysRequired,
-                )
+                (OAFlags::NeverSettable, OAFlags::AlwaysRequired)
             }
         };
 
