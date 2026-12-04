@@ -831,6 +831,45 @@ fn test_sign_final_buffer_too_small_reports_required_len() {
     testtokn.finalize();
 }
 
+/// A private token key accessed via C_SignInit after C_Logout must return
+/// CKR_USER_NOT_LOGGED_IN rather than failing during storage decryption with
+/// CKR_GENERAL_ERROR.
+#[cfg(feature = "rsa")]
+#[test]
+#[parallel]
+fn test_sign_init_after_logout_user_not_logged_in() {
+    let mut testtokn = TestToken::initialized(
+        "test_sign_init_after_logout_user_not_logged_in",
+        None,
+    );
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let (_hpub, hpri) = ret_or_panic!(generate_key_pair(
+        session,
+        CKM_RSA_PKCS_KEY_PAIR_GEN,
+        &[(CKA_MODULUS_BITS, 2048)],
+        &[],
+        &[(CKA_TOKEN, true), (CKA_VERIFY, true)],
+        &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_RSA)],
+        &[],
+        &[(CKA_TOKEN, true), (CKA_SIGN, true)],
+    ));
+
+    assert_eq!(fn_logout(session), CKR_OK);
+
+    let mut mechanism = CK_MECHANISM {
+        mechanism: CKM_SHA256_RSA_PKCS,
+        pParameter: std::ptr::null_mut(),
+        ulParameterLen: 0,
+    };
+    assert_eq!(
+        fn_sign_init(session, &mut mechanism, hpri),
+        CKR_USER_NOT_LOGGED_IN
+    );
+    testtokn.finalize();
+}
+
 #[cfg(feature = "hmac")]
 #[test]
 #[parallel]

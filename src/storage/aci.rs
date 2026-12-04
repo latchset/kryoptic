@@ -489,7 +489,7 @@ impl StorageACI {
                 val.as_slice(),
             ),
             _ => {
-                return Err(CKR_GENERAL_ERROR)?;
+                return Err(CKR_KEY_NEEDED)?;
             }
         }
     }
@@ -513,7 +513,7 @@ impl StorageACI {
                 val.as_slice(),
             ),
             _ => {
-                return Err(CKR_GENERAL_ERROR)?;
+                return Err(CKR_KEY_NEEDED)?;
             }
         }
     }
