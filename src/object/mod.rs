@@ -205,7 +205,7 @@ impl Object {
     }
 
     create_bool_checker! {make is_token; from CKA_TOKEN; def false}
-    create_bool_checker! {make is_private; from CKA_PRIVATE; def true}
+    create_bool_checker! {make is_private; from CKA_PRIVATE; def false}
     create_bool_checker! {make is_copyable; from CKA_COPYABLE; def true}
     create_bool_checker! {make is_modifiable; from CKA_MODIFIABLE; def true}
     create_bool_checker! {make is_destroyable; from CKA_DESTROYABLE; def false}
