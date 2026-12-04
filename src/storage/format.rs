@@ -278,7 +278,7 @@ impl Storage for StdStorageFormat {
         handle: CK_OBJECT_HANDLE,
         attributes: &[CK_ATTRIBUTE],
     ) -> Result<Object> {
-        let uid = match facilities.handles.get(handle) {
+        let uid = match facilities.objects.get_uid(handle) {
             Some(u) => u,
             None => return Err(CKR_OBJECT_HANDLE_INVALID)?,
         };
@@ -362,8 +362,12 @@ impl Storage for StdStorageFormat {
 
         let mut handle = obj.get_handle();
         if handle == CK_INVALID_HANDLE {
-            handle = facilities.handles.next();
-            facilities.handles.insert(handle, uid)?;
+            handle = facilities.objects.mint_handle();
+            facilities.objects.insert_token_object(
+                handle,
+                uid,
+                obj.is_private(),
+            )?;
         }
         self.store.store_obj(obj)?;
         Ok(handle)
@@ -379,7 +383,7 @@ impl Storage for StdStorageFormat {
         handle: CK_OBJECT_HANDLE,
         template: &[CK_ATTRIBUTE],
     ) -> Result<()> {
-        let uid = match facilities.handles.get(handle) {
+        let uid = match facilities.objects.get_uid(handle) {
             Some(u) => u,
             None => return Err(CKR_OBJECT_HANDLE_INVALID)?,
         };
@@ -444,11 +448,15 @@ impl Storage for StdStorageFormat {
                         continue;
                     }
                 }
-                let handle = match facilities.handles.get_by_uid(&uid) {
-                    Some(h) => *h,
+                let handle = match facilities.objects.get_by_uid(&uid) {
+                    Some(h) => h,
                     None => {
-                        let h = facilities.handles.next();
-                        facilities.handles.insert(h, uid)?;
+                        let h = facilities.objects.mint_handle();
+                        facilities.objects.insert_token_object(
+                            h,
+                            uid,
+                            obj.is_private(),
+                        )?;
                         h
                     }
                 };
@@ -464,7 +472,7 @@ impl Storage for StdStorageFormat {
         facilities: &TokenFacilities,
         handle: CK_OBJECT_HANDLE,
     ) -> Result<()> {
-        let uid = match facilities.handles.get(handle) {
+        let uid = match facilities.objects.get_uid(handle) {
             Some(u) => u,
             None => return Err(CKR_OBJECT_HANDLE_INVALID)?,
         };

@@ -831,15 +831,14 @@ fn test_sign_final_buffer_too_small_reports_required_len() {
     testtokn.finalize();
 }
 
-/// A private token key accessed via C_SignInit after C_Logout must return
-/// CKR_USER_NOT_LOGGED_IN rather than failing during storage decryption with
-/// CKR_GENERAL_ERROR.
+/// A private token key handle must become invalid upon C_Logout and remain
+/// invalid even after logging in again (PKCS#11 v3.2 section 5.6.10).
 #[cfg(feature = "rsa")]
 #[test]
 #[parallel]
-fn test_sign_init_after_logout_user_not_logged_in() {
+fn test_private_key_handle_invalidated_on_logout() {
     let mut testtokn = TestToken::initialized(
-        "test_sign_init_after_logout_user_not_logged_in",
+        "test_private_key_handle_invalidated_on_logout",
         None,
     );
     let session = testtokn.get_session(true);
@@ -863,9 +862,49 @@ fn test_sign_init_after_logout_user_not_logged_in() {
         pParameter: std::ptr::null_mut(),
         ulParameterLen: 0,
     };
+
+    // Private key handle must now be invalid
     assert_eq!(
         fn_sign_init(session, &mut mechanism, hpri),
-        CKR_USER_NOT_LOGGED_IN
+        CKR_OBJECT_HANDLE_INVALID
+    );
+
+    // Public key handle must remain valid
+    let mut ver_mech = mechanism;
+    assert_eq!(fn_verify_init(session, &mut ver_mech, _hpub), CKR_OK);
+    assert_eq!(
+        fn_verify_init(session, std::ptr::null_mut(), CK_INVALID_HANDLE),
+        CKR_OK
+    );
+
+    // Login again
+    testtokn.login();
+
+    // The old private key handle must still be invalid
+    assert_eq!(
+        fn_sign_init(session, &mut mechanism, hpri),
+        CKR_OBJECT_HANDLE_INVALID
+    );
+
+    // Finding objects must return a new, different handle for the private key
+    let class = CKO_PRIVATE_KEY;
+    let template = make_attr_template(&[(CKA_CLASS, class)], &[], &[]);
+    assert_eq!(
+        fn_find_objects_init(session, template.as_ptr() as *mut _, 1),
+        CKR_OK
+    );
+    let mut new_priv_handle = CK_INVALID_HANDLE;
+    let mut count: CK_ULONG = 0;
+    assert_eq!(
+        fn_find_objects(session, &mut new_priv_handle, 1, &mut count),
+        CKR_OK
+    );
+    assert_eq!(count, 1);
+    assert_eq!(fn_find_objects_final(session), CKR_OK);
+    assert_ne!(new_priv_handle, hpri);
+    assert_eq!(
+        fn_sign_init(session, &mut mechanism, new_priv_handle),
+        CKR_OK
     );
     testtokn.finalize();
 }
