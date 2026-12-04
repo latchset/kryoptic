@@ -4,7 +4,7 @@
 use std::io;
 use std::io::BufRead;
 
-use crate::kasn1::pkcs;
+use crate::kasn1::{oid, pkcs};
 use crate::tests::*;
 
 use serial_test::parallel;
@@ -695,6 +695,211 @@ fn test_eddsa_public_key_info() {
         CKA_PUBLIC_KEY_INFO
     ));
     assert_eq!(imported_pri_key_info, spki_der);
+
+    testtokn.finalize();
+}
+
+/* Sign and verify a message with the given CK_EDDSA_PARAMS and return the
+ * result of both operations. Both are expected to fail at init time with an
+ * invalid parameter, and a success is checked by verifying the signature */
+fn eddsa_params_rv(
+    session: CK_SESSION_HANDLE,
+    hpub: CK_OBJECT_HANDLE,
+    hpri: CK_OBJECT_HANDLE,
+    ph_flag: CK_BBOOL,
+    context: &[u8],
+) -> (CK_RV, CK_RV) {
+    let params = CK_EDDSA_PARAMS {
+        phFlag: ph_flag,
+        pContextData: if context.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            context.as_ptr() as *mut CK_BYTE
+        },
+        ulContextDataLen: context.len() as CK_ULONG,
+    };
+    let mechanism: CK_MECHANISM = CK_MECHANISM {
+        mechanism: CKM_EDDSA,
+        pParameter: void_ptr!(&params),
+        ulParameterLen: sizeof!(CK_EDDSA_PARAMS),
+    };
+    let data = "EdDSA context length test".as_bytes();
+
+    let (sign_rv, signature) = match sig_gen(session, hpri, data, &mechanism) {
+        Ok(signature) => (CKR_OK, signature),
+        Err(e) => (e.rv(), vec![0u8; 64]),
+    };
+    let verify_rv = sig_verify(session, hpub, data, &signature, &mechanism);
+    (sign_rv, verify_rv)
+}
+
+#[test]
+#[parallel]
+fn test_eddsa_invalid_params() {
+    let mut testtokn =
+        TestToken::initialized("test_eddsa_invalid_params", None);
+    let session = testtokn.get_session(true);
+
+    /* login */
+    testtokn.login();
+
+    let ed25519_params = asn1::write_single(&oid::ED25519_OID).unwrap();
+    let (pub25519, pri25519) = ret_or_panic!(generate_key_pair(
+        session,
+        CKM_EC_EDWARDS_KEY_PAIR_GEN,
+        &[],
+        &[(CKA_EC_PARAMS, &ed25519_params)],
+        &[(CKA_VERIFY, true)],
+        &[],
+        &[],
+        &[(CKA_SIGN, true)],
+    ));
+    let ed448_params = asn1::write_single(&oid::ED448_OID).unwrap();
+    let (pub448, pri448) = ret_or_panic!(generate_key_pair(
+        session,
+        CKM_EC_EDWARDS_KEY_PAIR_GEN,
+        &[],
+        &[(CKA_EC_PARAMS, &ed448_params)],
+        &[(CKA_VERIFY, true)],
+        &[],
+        &[],
+        &[(CKA_SIGN, true)],
+    ));
+
+    /* RFC 8032 limits the context to 255 octets */
+    let ctx255 = vec![0x42u8; 255];
+    let ctx256 = vec![0x42u8; 256];
+    let invalid = (CKR_MECHANISM_PARAM_INVALID, CKR_MECHANISM_PARAM_INVALID);
+    let ok = (CKR_OK, CKR_OK);
+
+    for (hpub, hpri) in [(pub25519, pri25519), (pub448, pri448)] {
+        for ph in [CK_FALSE, CK_TRUE] {
+            assert_eq!(
+                eddsa_params_rv(session, hpub, hpri, ph, &ctx256),
+                invalid
+            );
+        }
+    }
+    assert_eq!(
+        eddsa_params_rv(session, pub448, pri448, CK_FALSE, &ctx255),
+        ok
+    );
+    assert_eq!(
+        eddsa_params_rv(session, pub448, pri448, CK_TRUE, &ctx255),
+        ok
+    );
+    assert_eq!(
+        eddsa_params_rv(session, pub25519, pri25519, CK_TRUE, &ctx255),
+        ok
+    );
+    /* Ed448 allows an empty context */
+    assert_eq!(eddsa_params_rv(session, pub448, pri448, CK_FALSE, &[]), ok);
+    assert_eq!(eddsa_params_rv(session, pub448, pri448, CK_TRUE, &[]), ok);
+    /* so does Ed25519ph */
+    assert_eq!(
+        eddsa_params_rv(session, pub25519, pri25519, CK_TRUE, &[]),
+        ok
+    );
+
+    /* Ed25519ctx is selected by a phFlag that is not CK_TRUE and a
+     * context (FIPS builds do not have it at all) */
+    assert_eq!(
+        eddsa_params_rv(session, pub25519, pri25519, CK_FALSE, &ctx255),
+        if cfg!(feature = "fips") { invalid } else { ok }
+    );
+
+    /* Without a context it is plain Ed25519, the same as no parameters */
+    assert_eq!(
+        eddsa_params_rv(session, pub25519, pri25519, CK_FALSE, &[]),
+        ok
+    );
+    let data = "EdDSA context length test".as_bytes();
+    let plain = CK_MECHANISM {
+        mechanism: CKM_EDDSA,
+        pParameter: std::ptr::null_mut(),
+        ulParameterLen: 0,
+    };
+    let params = CK_EDDSA_PARAMS {
+        phFlag: CK_FALSE,
+        pContextData: std::ptr::null_mut(),
+        ulContextDataLen: 0,
+    };
+    let empty_ctx = CK_MECHANISM {
+        mechanism: CKM_EDDSA,
+        pParameter: void_ptr!(&params),
+        ulParameterLen: sizeof!(CK_EDDSA_PARAMS),
+    };
+    assert_eq!(
+        sig_gen(session, pri25519, data, &empty_ctx).expect("sign failed"),
+        sig_gen(session, pri25519, data, &plain).expect("sign failed")
+    );
+
+    /* A context length without context data */
+    let params = CK_EDDSA_PARAMS {
+        phFlag: CK_FALSE,
+        pContextData: std::ptr::null_mut(),
+        ulContextDataLen: 5,
+    };
+    let null_ctx = CK_MECHANISM {
+        mechanism: CKM_EDDSA,
+        pParameter: void_ptr!(&params),
+        ulParameterLen: sizeof!(CK_EDDSA_PARAMS),
+    };
+    for hpri in [pri25519, pri448] {
+        match sig_gen(session, hpri, data, &null_ctx) {
+            Ok(_) => panic!("a NULL context with a length was accepted"),
+            Err(e) => assert_eq!(e.rv(), CKR_MECHANISM_PARAM_INVALID),
+        }
+    }
+
+    testtokn.finalize();
+}
+
+#[test]
+#[parallel]
+fn test_create_eddsa_public_key_invalid_point() {
+    let mut testtokn = TestToken::initialized(
+        "test_create_eddsa_public_key_invalid_point",
+        None,
+    );
+    let session = testtokn.get_session(true);
+
+    /* login */
+    testtokn.login();
+
+    let params = asn1::write_single(&oid::ED25519_OID).unwrap();
+    let point = hex::decode(
+        "dfc9425e4f968f7f0c29f0259cf5f9aed6851c2bb4ad8bfb860cfee0ab248292",
+    )
+    .expect("Failed to decode hex point");
+
+    let create = |point: &[u8]| {
+        import_object(
+            session,
+            CKO_PUBLIC_KEY,
+            &[(CKA_KEY_TYPE, CKK_EC_EDWARDS)],
+            &[(CKA_EC_PARAMS, &params), (CKA_EC_POINT, point)],
+            &[(CKA_VERIFY, true)],
+        )
+    };
+
+    /* the raw point, and the same point in a DER OCTET STRING */
+    let _ = ret_or_panic!(create(&point));
+    let der = asn1::write_single(&point.as_slice()).unwrap();
+    assert_eq!(der.len(), point.len() + 2);
+    let _ = ret_or_panic!(create(&der));
+
+    /* wrong sizes */
+    err_or_panic!(create(&[]), CKR_ATTRIBUTE_VALUE_INVALID);
+    err_or_panic!(create(&point[1..]), CKR_ATTRIBUTE_VALUE_INVALID);
+    /* the size of a DER encoded point, but not a valid OCTET STRING */
+    err_or_panic!(
+        create(&vec![0xffu8; der.len()]),
+        CKR_ATTRIBUTE_VALUE_INVALID
+    );
+    let mut bad = der.clone();
+    bad[1] += 1;
+    err_or_panic!(create(&bad), CKR_ATTRIBUTE_VALUE_INVALID);
 
     testtokn.finalize();
 }
