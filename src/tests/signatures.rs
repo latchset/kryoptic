@@ -863,6 +863,31 @@ fn test_private_key_handle_invalidated_on_logout() {
         ulParameterLen: 0,
     };
 
+    // Profile objects (builtin) must remain valid across logout
+    #[cfg(feature = "profiles")]
+    {
+        let class = CKO_PROFILE;
+        let profile_id = CKP_BASELINE_PROVIDER;
+        let template = make_attr_template(
+            &[(CKA_CLASS, class), (CKA_PROFILE_ID, profile_id)],
+            &[],
+            &[],
+        );
+        assert_eq!(
+            fn_find_objects_init(session, template.as_ptr() as *mut _, 2),
+            CKR_OK
+        );
+        let mut prof_handle = CK_INVALID_HANDLE;
+        let mut count: CK_ULONG = 0;
+        assert_eq!(
+            fn_find_objects(session, &mut prof_handle, 1, &mut count),
+            CKR_OK
+        );
+        assert_eq!(count, 1);
+        assert_eq!(fn_find_objects_final(session), CKR_OK);
+        assert_ne!(prof_handle, CK_INVALID_HANDLE);
+    }
+
     // Private key handle must now be invalid
     assert_eq!(
         fn_sign_init(session, &mut mechanism, hpri),
