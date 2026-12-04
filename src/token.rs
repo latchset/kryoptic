@@ -25,76 +25,185 @@ use crate::pkcs11::*;
 use crate::register_all;
 use crate::storage::*;
 
-use bimap;
-
-/// Manages the mapping between persistent internal object UIDs (String) and
-/// temporary object handles (`CK_OBJECT_HANDLE`) assigned during runtime.
-/// Also responsible for generating new unique handles.
+/// Holds cached object data: UID, privacy flag, and optional in-memory Object
+/// (present for session and builtin objects, None for persistent token objects).
 #[derive(Debug)]
-pub struct Handles {
-    /// Bidirectional map for handle <-> UID lookups.
-    map: bimap::hash::BiHashMap<CK_OBJECT_HANDLE, String>,
-    /// The next available object handle ID.
-    next: CK_OBJECT_HANDLE,
+pub struct ObjectCacheEntry {
+    pub uid: String,
+    pub is_private: bool,
+    pub object: Option<Object>,
 }
 
-impl Handles {
-    /// Creates a new, empty handle manager.
-    pub fn new() -> Handles {
-        Handles {
-            map: bimap::hash::BiHashMap::new(),
-            next: 1,
+/// Unified cache for object handles, persistent UIDs, and in-memory session objects.
+#[derive(Debug)]
+pub struct ObjectCache {
+    by_handle: HashMap<CK_OBJECT_HANDLE, ObjectCacheEntry>,
+    by_uid: HashMap<String, CK_OBJECT_HANDLE>,
+    /// The next available object handle ID.
+    next_handle: CK_OBJECT_HANDLE,
+}
+
+impl ObjectCache {
+    /// Creates a new, empty object cache.
+    pub fn new() -> ObjectCache {
+        ObjectCache {
+            by_handle: HashMap::new(),
+            by_uid: HashMap::new(),
+            next_handle: 1,
         }
     }
 
-    /// Inserts a new handle-UID mapping.
-    /// Fails if the handle already exists.
-    pub fn insert(
+    /// Inserts a persistent token object handle mapping (no in-memory object).
+    pub fn insert_token_object(
         &mut self,
         handle: CK_OBJECT_HANDLE,
-        value: String,
+        uid: String,
+        is_private: bool,
     ) -> Result<()> {
-        match self.map.insert_no_overwrite(handle, value) {
-            Ok(()) => Ok(()),
-            Err(_) => Err(CKR_GENERAL_ERROR)?,
+        if self.by_handle.contains_key(&handle)
+            || self.by_uid.contains_key(&uid)
+        {
+            return Err(CKR_GENERAL_ERROR)?;
         }
+        self.by_uid.insert(uid.clone(), handle);
+        self.by_handle.insert(
+            handle,
+            ObjectCacheEntry {
+                uid,
+                is_private,
+                object: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// Inserts an in-memory session object.
+    pub fn insert_session_object(
+        &mut self,
+        handle: CK_OBJECT_HANDLE,
+        obj: Object,
+    ) -> Result<()> {
+        let uid = obj.get_attr_as_string(CKA_UNIQUE_ID)?;
+        let is_private = obj.is_private();
+        if self.by_handle.contains_key(&handle)
+            || self.by_uid.contains_key(&uid)
+        {
+            return Err(CKR_GENERAL_ERROR)?;
+        }
+        self.by_uid.insert(uid.clone(), handle);
+        self.by_handle.insert(
+            handle,
+            ObjectCacheEntry {
+                uid,
+                is_private,
+                object: Some(obj),
+            },
+        );
+        Ok(())
     }
 
     /// Gets the UID (String) associated with a given handle.
-    pub fn get(&self, handle: CK_OBJECT_HANDLE) -> Option<&String> {
-        self.map.get_by_left(&handle)
+    pub fn get_uid(&self, handle: CK_OBJECT_HANDLE) -> Option<&String> {
+        self.by_handle.get(&handle).map(|e| &e.uid)
     }
 
     /// Gets the handle associated with a given UID (String).
-    pub fn get_by_uid(&self, uid: &String) -> Option<&CK_OBJECT_HANDLE> {
-        self.map.get_by_right(uid)
+    pub fn get_by_uid(&self, uid: &str) -> Option<CK_OBJECT_HANDLE> {
+        self.by_uid.get(uid).copied()
+    }
+
+    /// Gets a reference to an in-memory session/builtin object.
+    pub fn get_object(&self, handle: CK_OBJECT_HANDLE) -> Option<&Object> {
+        self.by_handle.get(&handle).and_then(|e| e.object.as_ref())
+    }
+
+    /// Gets a mutable reference to an in-memory session/builtin object.
+    pub fn get_object_mut(
+        &mut self,
+        handle: CK_OBJECT_HANDLE,
+    ) -> Option<&mut Object> {
+        self.by_handle
+            .get_mut(&handle)
+            .and_then(|e| e.object.as_mut())
     }
 
     /// Removes a mapping by handle.
-    pub fn remove(&mut self, handle: CK_OBJECT_HANDLE) {
-        let _ = self.map.remove_by_left(&handle);
+    pub fn remove(
+        &mut self,
+        handle: CK_OBJECT_HANDLE,
+    ) -> Option<ObjectCacheEntry> {
+        if let Some(entry) = self.by_handle.remove(&handle) {
+            self.by_uid.remove(&entry.uid);
+            Some(entry)
+        } else {
+            None
+        }
     }
 
-    /// Returns the next available unique handle ID and increments the internal
-    /// counter. Note: This may eventually wrap around, but the handle space
-    /// is large. Collisions are checked during insertion.
-    pub fn next(&mut self) -> CK_OBJECT_HANDLE {
-        let next = self.next;
-        self.next += 1;
+    /// Invalidates all handles to private objects and destroys private session objects.
+    pub fn clear_private(&mut self) {
+        let priv_handles: Vec<CK_OBJECT_HANDLE> = self
+            .by_handle
+            .iter()
+            .filter(|(_, e)| e.is_private)
+            .map(|(h, _)| *h)
+            .collect();
+        for h in priv_handles {
+            self.remove(h);
+        }
+    }
+
+    /// Returns the next available unique handle ID and increments the internal counter.
+    pub fn mint_handle(&mut self) -> CK_OBJECT_HANDLE {
+        let next = self.next_handle;
+        self.next_handle += 1;
         next
+    }
+
+    /// Clears all session objects associated with a specific session handle.
+    pub fn clear_session(&mut self, session: CK_SESSION_HANDLE) {
+        let session_handles: Vec<CK_OBJECT_HANDLE> = self
+            .by_handle
+            .iter()
+            .filter(|(_, e)| {
+                e.object
+                    .as_ref()
+                    .map(|o| o.get_session() == session)
+                    .unwrap_or(false)
+            })
+            .map(|(h, _)| *h)
+            .collect();
+        for h in session_handles {
+            self.remove(h);
+        }
+    }
+
+    /// Clears all entries in the cache.
+    pub fn clear(&mut self) {
+        self.by_handle.clear();
+        self.by_uid.clear();
+    }
+
+    /// Iterates over all cached session/builtin objects.
+    pub fn iter_session_objects(
+        &self,
+    ) -> impl Iterator<Item = (&CK_OBJECT_HANDLE, &Object)> {
+        self.by_handle
+            .iter()
+            .filter_map(|(h, e)| e.object.as_ref().map(|o| (h, o)))
     }
 }
 
 /// Container for token-wide cryptographic facilities like mechanism
-/// implementations, object factories, and the handle manager.
+/// implementations, object factories, and the unified object cache.
 #[derive(Debug)]
 pub struct TokenFacilities {
     /// Registry of available cryptographic mechanisms.
     pub mechanisms: Mechanisms,
     /// Registry of available object factories.
     pub factories: ObjectFactories,
-    /// Manager for object handles and UIDs.
-    pub handles: Handles,
+    /// Unified cache for object handles, UIDs, and session objects.
+    pub objects: ObjectCache,
 }
 
 /// Represents a PKCS#11 Token, managing its state, information, storage,
@@ -107,8 +216,6 @@ pub struct Token {
     facilities: TokenFacilities,
     /// Interface to the persistent storage backend (e.g., database).
     storage: Box<dyn Storage>,
-    /// Map of session objects created during the lifetime of sessions.
-    session_objects: HashMap<CK_OBJECT_HANDLE, Object>,
     /// Current login state (SO, User, or None).
     logged: CK_USER_TYPE,
     /// Filtered list of mechanisms, if any
@@ -151,10 +258,9 @@ impl Token {
             facilities: TokenFacilities {
                 mechanisms: Mechanisms::new(),
                 factories: ObjectFactories::new(),
-                handles: Handles::new(),
+                objects: ObjectCache::new(),
             },
             storage: new_storage(dbtype, &dbargs)?,
-            session_objects: HashMap::new(),
             logged: KRY_UNSPEC,
             filtermechs: None,
             dedup: None,
@@ -258,8 +364,7 @@ impl Token {
             self.auth_user(CKU_SO, pin, true)?;
         };
 
-        self.facilities.handles = Handles::new();
-        self.session_objects.clear();
+        self.facilities.objects.clear();
         self.logged = KRY_UNSPEC;
 
         /* this inits from scratch or deletes and reinits an existing db */
@@ -415,13 +520,13 @@ impl Token {
 
     /// Logs out the currently logged-in user.
     ///
-    /// Clears private session objects, updates the `logged` state to
-    /// `KRY_UNSPEC`, and informs the storage backend.
+    /// Invalidates all private object handles, clears private session objects,
+    /// updates the `logged` state to `KRY_UNSPEC`, and informs the storage backend.
     pub fn logout(&mut self) -> CK_RV {
         match self.logged {
             KRY_UNSPEC => CKR_USER_NOT_LOGGED_IN,
             CKU_SO | CKU_USER => {
-                self.clear_private_session_objects();
+                self.facilities.objects.clear_private();
                 let user_type = self.logged;
                 self.logged = KRY_UNSPEC;
                 if self.storage.unauth_user(user_type).is_err() {
@@ -439,50 +544,9 @@ impl Token {
         self.storage.flush()
     }
 
-    /// Removes all private session objects from the in-memory map and
-    /// handle manager.
-    fn clear_private_session_objects(&mut self) {
-        let mut priv_handles = Vec::<CK_OBJECT_HANDLE>::new();
-        for (handle, obj) in self.session_objects.iter() {
-            if obj.get_session() == CK_INVALID_HANDLE {
-                /* skip builtin objects identified by an invalid
-                 * session handle */
-                continue;
-            }
-            if obj.is_private() {
-                priv_handles.push(*handle);
-            }
-        }
-
-        /* remove all private session objects */
-        for handle in priv_handles {
-            let _ = self.session_objects.remove(&handle);
-            self.facilities.handles.remove(handle);
-        }
-    }
-
-    /// Removes all session objects associated with a specific session handle
-    /// from the in-memory map and handle manager.
-    fn clear_session_objects(&mut self, session: CK_SESSION_HANDLE) {
-        /* intentionally matches only valid handles, as we use invalid
-         * handles in some places to preserve special internal objects
-         * like validation objects in FIPS mode */
-        let mut handles: Vec<CK_OBJECT_HANDLE> = Vec::new();
-        for (_, obj) in self.session_objects.iter() {
-            if obj.get_session() == session {
-                handles.push(obj.get_handle());
-            }
-        }
-
-        for h in handles {
-            let _ = self.session_objects.remove(&h);
-            self.facilities.handles.remove(h);
-        }
-    }
-
     /// Drops all session objects associated with a specific session handle.
     pub fn drop_session_objects(&mut self, handle: CK_SESSION_HANDLE) {
-        self.clear_session_objects(handle);
+        self.facilities.objects.clear_session(handle);
     }
 
     /// Sets a filtered mechanisms list with only the mechanism listed
@@ -562,7 +626,7 @@ impl Token {
         &mut self,
         o_handle: CK_OBJECT_HANDLE,
     ) -> Result<Object> {
-        let mut obj = match self.session_objects.get(&o_handle) {
+        let mut obj = match self.facilities.objects.get_object(o_handle) {
             Some(o) => o.clone(),
             None => self
                 .storage
@@ -607,12 +671,10 @@ impl Token {
                 .store(&mut self.facilities, obj)
                 .map_err(|e| self.map_key_needed(e))?;
         } else {
-            handle = self.facilities.handles.next();
+            handle = self.facilities.objects.mint_handle();
             obj.set_handle(handle);
             obj.set_session(s_handle);
-            let uid = obj.get_attr_as_string(CKA_UNIQUE_ID)?;
-            self.facilities.handles.insert(handle, uid)?;
-            self.session_objects.insert(handle, obj);
+            self.facilities.objects.insert_session_object(handle, obj)?;
         }
         Ok(handle)
     }
@@ -766,34 +828,30 @@ impl Token {
     /// Destroys an object identified by its handle.
     ///
     /// Checks if the object is destroyable (`CKA_DESTROYABLE`). Removes the
-    /// object from the session cache or persistent storage and from the handle
+    /// object from the cache or persistent storage and from the handle
     /// map.
     pub fn destroy_object(&mut self, o_handle: CK_OBJECT_HANDLE) -> Result<()> {
-        match self.session_objects.get(&o_handle) {
-            Some(obj) => {
-                if !obj.is_destroyable() {
-                    return Err(CKR_ACTION_PROHIBITED)?;
-                }
-                let _ = self.session_objects.remove(&o_handle);
+        if let Some(obj) = self.facilities.objects.get_object(o_handle) {
+            if !obj.is_destroyable() {
+                return Err(CKR_ACTION_PROHIBITED)?;
             }
-            None => {
-                let destroyable: CK_ATTRIBUTE = CK_ATTRIBUTE {
-                    type_: CKA_DESTROYABLE,
-                    pValue: std::ptr::null_mut(),
-                    ulValueLen: 0,
-                };
-                let obj = self.storage.fetch(
-                    &self.facilities,
-                    o_handle,
-                    &[destroyable],
-                )?;
-                if !obj.is_destroyable() {
-                    return Err(CKR_ACTION_PROHIBITED)?;
-                }
-                let _ = self.storage.remove(&self.facilities, o_handle);
-            }
+            self.facilities.objects.remove(o_handle);
+            return Ok(());
         }
-        self.facilities.handles.remove(o_handle);
+
+        let destroyable: CK_ATTRIBUTE = CK_ATTRIBUTE {
+            type_: CKA_DESTROYABLE,
+            pValue: std::ptr::null_mut(),
+            ulValueLen: 0,
+        };
+        let obj =
+            self.storage
+                .fetch(&self.facilities, o_handle, &[destroyable])?;
+        if !obj.is_destroyable() {
+            return Err(CKR_ACTION_PROHIBITED)?;
+        }
+        let _ = self.storage.remove(&self.facilities, o_handle);
+        self.facilities.objects.remove(o_handle);
         Ok(())
     }
 
@@ -819,7 +877,7 @@ impl Token {
             attrs.add_bool(CKA_PRIVATE, &dnm);
         }
 
-        let obj = match self.session_objects.get(&o_handle) {
+        let obj = match self.facilities.objects.get_object(o_handle) {
             Some(o) => Cow::Borrowed(o),
             None => Cow::Owned(
                 self.storage
@@ -848,47 +906,45 @@ impl Token {
         o_handle: CK_OBJECT_HANDLE,
         template: &[CK_ATTRIBUTE],
     ) -> Result<()> {
-        match self.session_objects.get_mut(&o_handle) {
-            Some(mut obj) => self
+        if let Some(obj) = self.facilities.objects.get_object_mut(o_handle) {
+            return self
                 .facilities
                 .factories
                 .get_object_factory(obj)?
-                .set_object_attributes(&mut obj, template),
-            None => {
-                if !self.is_logged_in(KRY_UNSPEC) {
-                    return Err(CKR_USER_NOT_LOGGED_IN)?;
-                }
-                /* We just need the object type to find the correct factory */
-                /* value does not matter, only type does */
-                let dnmu = CK_UNAVAILABLE_INFORMATION;
-                let dnmb = CK_FALSE;
-                let mut attrs = CkAttrs::with_capacity(3);
-                attrs.add_ulong(CKA_CLASS, &dnmu);
-                attrs.add_ulong(CKA_KEY_TYPE, &dnmu);
-                attrs.add_bool(CKA_MODIFIABLE, &dnmb);
-
-                let obj = self
-                    .storage
-                    .fetch(&self.facilities, o_handle, attrs.as_slice())
-                    .map_err(|e| self.map_key_needed(e))?;
-                let factory =
-                    self.facilities.factories.get_object_factory(&obj)?;
-                if !obj.is_modifiable() {
-                    return Err(CKR_ACTION_PROHIBITED)?;
-                }
-                factory.check_set_attributes(template)?;
-                self.storage
-                    .update(&self.facilities, o_handle, template)
-                    .map_err(|e| self.map_key_needed(e))
-            }
+                .set_object_attributes(obj, template);
         }
+
+        if !self.is_logged_in(KRY_UNSPEC) {
+            return Err(CKR_USER_NOT_LOGGED_IN)?;
+        }
+        /* We just need the object type to find the correct factory */
+        /* value does not matter, only type does */
+        let dnmu = CK_UNAVAILABLE_INFORMATION;
+        let dnmb = CK_FALSE;
+        let mut attrs = CkAttrs::with_capacity(3);
+        attrs.add_ulong(CKA_CLASS, &dnmu);
+        attrs.add_ulong(CKA_KEY_TYPE, &dnmu);
+        attrs.add_bool(CKA_MODIFIABLE, &dnmb);
+
+        let obj = self
+            .storage
+            .fetch(&self.facilities, o_handle, attrs.as_slice())
+            .map_err(|e| self.map_key_needed(e))?;
+        let factory = self.facilities.factories.get_object_factory(&obj)?;
+        if !obj.is_modifiable() {
+            return Err(CKR_ACTION_PROHIBITED)?;
+        }
+        factory.check_set_attributes(template)?;
+        self.storage
+            .update(&self.facilities, o_handle, template)
+            .map_err(|e| self.map_key_needed(e))
     }
 
     /// Estimates the memory size of an object (primarily for C_GetInfo
     /// reporting). Currently provides a rough estimate based on attribute
     /// count and value sizes.
     pub fn get_object_size(&self, o_handle: CK_OBJECT_HANDLE) -> Result<usize> {
-        let obj = match self.session_objects.get(&o_handle) {
+        let obj = match self.facilities.objects.get_object(o_handle) {
             Some(o) => Cow::Borrowed(o),
             _ => Cow::Owned(
                 self.storage
@@ -910,7 +966,7 @@ impl Token {
         o_handle: CK_OBJECT_HANDLE,
         template: &[CK_ATTRIBUTE],
     ) -> Result<CK_OBJECT_HANDLE> {
-        let obj = match self.session_objects.get_mut(&o_handle) {
+        let obj = match self.facilities.objects.get_object_mut(o_handle) {
             Some(o) => Cow::Borrowed(o),
             _ => {
                 let o = self
@@ -943,7 +999,7 @@ impl Token {
         let mut handles = Vec::<CK_OBJECT_HANDLE>::new();
 
         /* First add internal session objects */
-        for (_, o) in &self.session_objects {
+        for (handle, o) in self.facilities.objects.iter_session_objects() {
             if o.is_sensitive() {
                 match self.facilities.factories.check_sensitive(o, template) {
                     Err(_) => continue,
@@ -951,7 +1007,7 @@ impl Token {
                 }
             }
             if o.match_template(template) {
-                handles.push(o.get_handle());
+                handles.push(*handle);
             }
         }
 
