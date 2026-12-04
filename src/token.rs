@@ -13,6 +13,7 @@ use std::vec::Vec;
 use crate::attribute::CkAttrs;
 use crate::config::{ObjectsDedup, SimpleKdfPolicy};
 use crate::defaults;
+use crate::error::Error;
 use crate::error::Result;
 #[cfg(feature = "fips")]
 use crate::fips;
@@ -537,6 +538,20 @@ impl Token {
         &self.facilities.factories
     }
 
+    /// Helper to map `CKR_KEY_NEEDED` from storage operations to
+    /// `CKR_USER_NOT_LOGGED_IN` if not logged in, or `CKR_GENERAL_ERROR` otherwise.
+    fn map_key_needed(&self, err: Error) -> Error {
+        if err.rv() == CKR_KEY_NEEDED {
+            if !self.is_logged_in(KRY_UNSPEC) {
+                Error::ck_rv(CKR_USER_NOT_LOGGED_IN)
+            } else {
+                Error::ck_rv(CKR_GENERAL_ERROR)
+            }
+        } else {
+            err
+        }
+    }
+
     /// Retrieves an object by its handle.
     ///
     /// Checks the session object cache first, then falls back to fetching
@@ -549,7 +564,10 @@ impl Token {
     ) -> Result<Object> {
         let mut obj = match self.session_objects.get(&o_handle) {
             Some(o) => o.clone(),
-            None => self.storage.fetch(&self.facilities, o_handle, &[])?,
+            None => self
+                .storage
+                .fetch(&self.facilities, o_handle, &[])
+                .map_err(|e| self.map_key_needed(e))?,
         };
         if !self.is_logged_in(KRY_UNSPEC) && obj.is_token() && obj.is_private()
         {
@@ -584,7 +602,10 @@ impl Token {
             if !self.is_logged_in(KRY_UNSPEC) {
                 return Err(CKR_USER_NOT_LOGGED_IN)?;
             }
-            handle = self.storage.store(&mut self.facilities, obj)?;
+            handle = self
+                .storage
+                .store(&mut self.facilities, obj)
+                .map_err(|e| self.map_key_needed(e))?;
         } else {
             handle = self.facilities.handles.next();
             obj.set_handle(handle);
@@ -800,11 +821,11 @@ impl Token {
 
         let obj = match self.session_objects.get(&o_handle) {
             Some(o) => Cow::Borrowed(o),
-            None => Cow::Owned(self.storage.fetch(
-                &self.facilities,
-                o_handle,
-                attrs.as_slice(),
-            )?),
+            None => Cow::Owned(
+                self.storage
+                    .fetch(&self.facilities, o_handle, attrs.as_slice())
+                    .map_err(|e| self.map_key_needed(e))?,
+            ),
         };
         if !is_logged && obj.is_token() && obj.is_private() {
             /* do not reveal if the object exists or not */
@@ -846,18 +867,19 @@ impl Token {
                 attrs.add_ulong(CKA_KEY_TYPE, &dnmu);
                 attrs.add_bool(CKA_MODIFIABLE, &dnmb);
 
-                let obj = self.storage.fetch(
-                    &self.facilities,
-                    o_handle,
-                    attrs.as_slice(),
-                )?;
+                let obj = self
+                    .storage
+                    .fetch(&self.facilities, o_handle, attrs.as_slice())
+                    .map_err(|e| self.map_key_needed(e))?;
                 let factory =
                     self.facilities.factories.get_object_factory(&obj)?;
                 if !obj.is_modifiable() {
                     return Err(CKR_ACTION_PROHIBITED)?;
                 }
                 factory.check_set_attributes(template)?;
-                self.storage.update(&self.facilities, o_handle, template)
+                self.storage
+                    .update(&self.facilities, o_handle, template)
+                    .map_err(|e| self.map_key_needed(e))
             }
         }
     }
@@ -868,11 +890,11 @@ impl Token {
     pub fn get_object_size(&self, o_handle: CK_OBJECT_HANDLE) -> Result<usize> {
         let obj = match self.session_objects.get(&o_handle) {
             Some(o) => Cow::Borrowed(o),
-            _ => Cow::Owned(self.storage.fetch(
-                &self.facilities,
-                o_handle,
-                &[],
-            )?),
+            _ => Cow::Owned(
+                self.storage
+                    .fetch(&self.facilities, o_handle, &[])
+                    .map_err(|e| self.map_key_needed(e))?,
+            ),
         };
         obj.rough_size()
     }
@@ -891,8 +913,10 @@ impl Token {
         let obj = match self.session_objects.get_mut(&o_handle) {
             Some(o) => Cow::Borrowed(o),
             _ => {
-                let o =
-                    self.storage.fetch(&mut self.facilities, o_handle, &[])?;
+                let o = self
+                    .storage
+                    .fetch(&mut self.facilities, o_handle, &[])
+                    .map_err(|e| self.map_key_needed(e))?;
                 if !self.is_logged_in(KRY_UNSPEC) && o.is_private() {
                     return Err(CKR_USER_NOT_LOGGED_IN)?;
                 }
