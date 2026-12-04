@@ -1123,7 +1123,7 @@ impl Storage for NSSStorage {
         handle: CK_OBJECT_HANDLE,
         attributes: &[CK_ATTRIBUTE],
     ) -> Result<Object> {
-        let nssid = match facilities.handles.get(handle) {
+        let nssid = match facilities.objects.get_uid(handle) {
             Some(id) => id,
             None => return Err(CKR_OBJECT_HANDLE_INVALID)?,
         };
@@ -1306,10 +1306,12 @@ impl Storage for NSSStorage {
         tx.commit()?;
 
         /* create new handle for this object */
-        let handle = facilities.handles.next();
-        facilities
-            .handles
-            .insert(handle, nss_id_format(table, nssobjid))?;
+        let handle = facilities.objects.mint_handle();
+        facilities.objects.insert_token_object(
+            handle,
+            nss_id_format(table, nssobjid),
+            obj.is_private(),
+        )?;
         Ok(handle)
     }
 
@@ -1324,7 +1326,7 @@ impl Storage for NSSStorage {
         handle: CK_OBJECT_HANDLE,
         template: &[CK_ATTRIBUTE],
     ) -> Result<()> {
-        let nssid = match facilities.handles.get(handle) {
+        let nssid = match facilities.objects.get_uid(handle) {
             Some(id) => id,
             None => return Err(CKR_OBJECT_HANDLE_INVALID)?,
         };
@@ -1408,11 +1410,15 @@ impl Storage for NSSStorage {
         let mut ids = self.search_databases(template)?;
         let mut result = Vec::<CK_OBJECT_HANDLE>::with_capacity(ids.len());
         for id in ids.drain(..) {
-            let handle = match facilities.handles.get_by_uid(&id) {
-                Some(h) => *h,
+            let handle = match facilities.objects.get_by_uid(&id) {
+                Some(h) => h,
                 None => {
-                    let h = facilities.handles.next();
-                    facilities.handles.insert(h, id)?;
+                    let h = facilities.objects.mint_handle();
+                    let (table, _) = nss_id_parse(&id)?;
+                    let is_private = table == NSS_PRIVATE_TABLE;
+                    facilities
+                        .objects
+                        .insert_token_object(h, id, is_private)?;
                     h
                 }
             };

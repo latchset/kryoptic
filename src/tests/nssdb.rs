@@ -538,13 +538,13 @@ fn test_nssdb_derive_key() {
     use crate::storage::nssdb::ci::derive_key_test;
     use crate::storage::nssdb::ci::KeyOp;
     use crate::storage::nssdb::ci::KeysWithCaching;
-    use crate::token::Handles;
+    use crate::token::ObjectCache;
     use crate::token::TokenFacilities;
 
     let mut facilities = TokenFacilities {
         mechanisms: Mechanisms::new(),
         factories: ObjectFactories::new(),
-        handles: Handles::new(),
+        objects: ObjectCache::new(),
     };
     register_all(
         &mut facilities.mechanisms,
