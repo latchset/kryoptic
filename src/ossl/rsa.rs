@@ -124,6 +124,7 @@ fn mgf1_to_digest_alg(mech: CK_MECHANISM_TYPE) -> Result<DigestAlg> {
 /// Returns a `RsaPssParams` structure for the PSS mechanisms.
 fn parse_sig_params(
     mech: &CK_MECHANISM,
+    pkey: &EvpPkey,
 ) -> Result<(SigAlg, Option<RsaPssParams>)> {
     let (alg, pss) = match mech.mechanism {
         CKM_RSA_X_509 => (SigAlg::RsaNoPad, false),
@@ -159,12 +160,21 @@ fn parse_sig_params(
                 return Err(CKR_MECHANISM_PARAM_INVALID)?;
             }
         }
+        /* The salt has to fit in the encoded message:
+         * sLen <= emLen - hLen - 2, emLen = ceil((modBits - 1) / 8)
+         * (RFC 8017 section 9.1.1) */
+        let maxsalt = (pkey.get_bits()? - 1)
+            .div_ceil(8)
+            .saturating_sub(hash_size(params.hashAlg).saturating_add(2));
         Ok((
             alg,
             Some(RsaPssParams {
                 digest: mdname,
                 mgf1: mgf1_to_digest_alg(params.mgf)?,
-                saltlen: usize::try_from(params.sLen)?,
+                saltlen: usize::try_from(params.sLen)
+                    .ok()
+                    .filter(|&len| len <= maxsalt)
+                    .ok_or(CKR_MECHANISM_PARAM_INVALID)?,
             }),
         ))
     } else {
@@ -193,10 +203,15 @@ fn parse_enc_params(
                 }
                 CKZ_DATA_SPECIFIED => match params.ulSourceDataLen {
                     0 => None,
-                    _ => Some(bytes_to_vec(
-                        params.pSourceData,
-                        params.ulSourceDataLen as usize,
-                    )),
+                    _ => {
+                        if params.pSourceData.is_null() {
+                            return Err(CKR_MECHANISM_PARAM_INVALID)?;
+                        }
+                        Some(bytes_to_vec(
+                            params.pSourceData,
+                            params.ulSourceDataLen as usize,
+                        ))
+                    }
                 },
                 _ => return Err(CKR_MECHANISM_PARAM_INVALID)?,
             };
@@ -238,6 +253,19 @@ impl RsaPKCSOperation {
         match hash_size(hash) {
             INVALID_HASH_SIZE => Err(CKR_MECHANISM_INVALID)?,
             x => Ok(x),
+        }
+    }
+
+    /// Helper to check a big endian public exponent, OpenSSL only generates
+    /// keys for exponents that are odd and greater than 1.
+    fn valid_exponent(exponent: &[u8]) -> bool {
+        let start = exponent
+            .iter()
+            .position(|&b| b != 0)
+            .unwrap_or(exponent.len());
+        match &exponent[start..] {
+            [] | [1] => false,
+            [.., last] => last & 1 == 1,
         }
     }
 
@@ -347,13 +375,13 @@ impl RsaPKCSOperation {
         #[cfg(feature = "fips")]
         let mut fips_approval = FipsApproval::init();
 
-        let (alg, params) = parse_sig_params(mech)?;
         let (op, mut pkey) = match flag {
             CKF_SIGN => (SigOp::Sign, privkey_from_object(key)?),
             CKF_VERIFY => (SigOp::Verify, pubkey_from_object(key)?),
 
             _ => return Err(CKR_GENERAL_ERROR)?,
         };
+        let (alg, params) = parse_sig_params(mech, &pkey)?;
         let mut sigctx = OsslSignature::new(
             osslctx(),
             op,
@@ -428,7 +456,10 @@ impl RsaPKCSOperation {
         pubkey: &mut Object,
         privkey: &mut Object,
     ) -> Result<()> {
-        if bits < MIN_RSA_SIZE_BITS || bits > MAX_RSA_SIZE_BITS {
+        if bits < MIN_RSA_SIZE_BITS
+            || bits > MAX_RSA_SIZE_BITS
+            || !Self::valid_exponent(&exponent)
+        {
             return Err(CKR_ATTRIBUTE_VALUE_INVALID)?;
         }
 
@@ -576,6 +607,10 @@ impl Encryption for RsaPKCSOperation {
         self.fips_approval.clear();
 
         let len = if let Some(ctx) = &mut self.encctx {
+            if plain.len() > self.max_input {
+                self.state = OpIntState::Finalized;
+                return Err(CKR_DATA_LEN_RANGE)?;
+            }
             let outlen = ctx.encrypt(plain, None)?;
             if cipher.len() == 0 {
                 return Ok(outlen);
@@ -615,7 +650,9 @@ impl Encryption for RsaPKCSOperation {
 
     fn encryption_len(&mut self, _: usize, _: bool) -> Result<usize> {
         match self.mech {
-            CKM_RSA_PKCS | CKM_RSA_PKCS_OAEP => Ok(self.output_len),
+            CKM_RSA_X_509 | CKM_RSA_PKCS | CKM_RSA_PKCS_OAEP => {
+                Ok(self.output_len)
+            }
             _ => Err(CKR_GENERAL_ERROR)?,
         }
     }
@@ -688,7 +725,9 @@ impl Decryption for RsaPKCSOperation {
 
     fn decryption_len(&mut self, _: usize, _: bool) -> Result<usize> {
         match self.mech {
-            CKM_RSA_PKCS | CKM_RSA_PKCS_OAEP => Ok(self.output_len),
+            CKM_RSA_X_509 | CKM_RSA_PKCS | CKM_RSA_PKCS_OAEP => {
+                Ok(self.output_len)
+            }
             _ => Err(CKR_GENERAL_ERROR)?,
         }
     }

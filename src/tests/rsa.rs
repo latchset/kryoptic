@@ -997,3 +997,297 @@ fn test_rsa_decrypt_buffer_too_small_reports_required_len() {
 
     testtokn.finalize();
 }
+
+/// A CKA_PUBLIC_EXPONENT that OpenSSL cannot generate a key for (empty, even
+/// or smaller than 3) is an invalid attribute value in the public key
+/// template, it must not surface as CKR_DEVICE_ERROR.
+#[test]
+#[parallel]
+fn test_rsa_keygen_invalid_public_exponent() {
+    let mut testtokn =
+        TestToken::initialized("test_rsa_keygen_invalid_public_exponent", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let invalid: [&[u8]; 7] = [
+        &[],
+        &[0x00],
+        &[0x01],
+        &[0x02],
+        &[0x04],
+        &[0x00, 0x00, 0x01],
+        &[0x01, 0x00],
+    ];
+    for exponent in invalid {
+        err_or_panic!(
+            generate_key_pair(
+                session,
+                CKM_RSA_PKCS_KEY_PAIR_GEN,
+                &[(CKA_MODULUS_BITS, 2048)],
+                &[(CKA_PUBLIC_EXPONENT, exponent)],
+                &[(CKA_TOKEN, false)],
+                &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_RSA)],
+                &[],
+                &[(CKA_TOKEN, false)],
+            ),
+            CKR_ATTRIBUTE_VALUE_INVALID
+        );
+    }
+
+    /* Valid exponents are still accepted, including one that has a leading
+     * zero byte. */
+    let valid: [&[u8]; 2] = [&[0x01, 0x00, 0x01], &[0x00, 0x01, 0x00, 0x01]];
+    for exponent in valid {
+        ret_or_panic!(generate_key_pair(
+            session,
+            CKM_RSA_PKCS_KEY_PAIR_GEN,
+            &[(CKA_MODULUS_BITS, 2048)],
+            &[(CKA_PUBLIC_EXPONENT, exponent)],
+            &[(CKA_TOKEN, false)],
+            &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_RSA)],
+            &[],
+            &[(CKA_TOKEN, false)],
+        ));
+    }
+
+    /* The smallest valid exponent, not allowed in FIPS mode. */
+    #[cfg(not(feature = "fips"))]
+    ret_or_panic!(generate_key_pair(
+        session,
+        CKM_RSA_PKCS_KEY_PAIR_GEN,
+        &[(CKA_MODULUS_BITS, 2048)],
+        &[(CKA_PUBLIC_EXPONENT, &[0x03])],
+        &[(CKA_TOKEN, false)],
+        &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_RSA)],
+        &[],
+        &[(CKA_TOKEN, false)],
+    ));
+
+    testtokn.finalize();
+}
+
+/// The salt length of an RSA-PSS mechanism cannot exceed
+/// emLen - hLen - 2 (RFC 8017 section 9.1.1), which is 222 for a 2048 bit key
+/// and SHA-256. A longer salt is a bad mechanism parameter and must be
+/// refused when the operation is initialized, for signing and verification,
+/// instead of failing later with CKR_DEVICE_ERROR or CKR_GENERAL_ERROR.
+#[test]
+#[parallel]
+fn test_rsa_pss_salt_length_range() {
+    let mut testtokn =
+        TestToken::initialized("test_rsa_pss_salt_length_range", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let (hpub, hpri) = ret_or_panic!(generate_key_pair(
+        session,
+        CKM_RSA_PKCS_KEY_PAIR_GEN,
+        &[(CKA_MODULUS_BITS, 2048)],
+        &[],
+        &[(CKA_TOKEN, false), (CKA_VERIFY, true)],
+        &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_RSA),],
+        &[],
+        &[(CKA_TOKEN, false), (CKA_SENSITIVE, true), (CKA_SIGN, true)],
+    ));
+
+    for mech in [CKM_RSA_PKCS_PSS, CKM_SHA256_RSA_PKCS_PSS] {
+        let mut params = CK_RSA_PKCS_PSS_PARAMS {
+            hashAlg: CKM_SHA256,
+            mgf: CKG_MGF1_SHA256,
+            sLen: 222,
+        };
+        /* CKM_RSA_PKCS_PSS signs a digest, the other one hashes the data */
+        let data = [0x42u8; 32];
+
+        /* the largest salt is still usable */
+        let mechanism = CK_MECHANISM {
+            mechanism: mech,
+            pParameter: void_ptr!(&params),
+            ulParameterLen: sizeof!(CK_RSA_PKCS_PSS_PARAMS),
+        };
+        let sig = ret_or_panic!(sig_gen(session, hpri, &data, &mechanism));
+        assert_eq!(
+            sig_verify(session, hpub, &data, sig.as_slice(), &mechanism),
+            CKR_OK
+        );
+
+        for slen in [223, 0x8000_0000, 0xffff_ffff, CK_ULONG::MAX] {
+            params.sLen = slen;
+            let mut mechanism = CK_MECHANISM {
+                mechanism: mech,
+                pParameter: void_ptr!(&params),
+                ulParameterLen: sizeof!(CK_RSA_PKCS_PSS_PARAMS),
+            };
+            assert_eq!(
+                fn_sign_init(session, &mut mechanism, hpri),
+                CKR_MECHANISM_PARAM_INVALID,
+                "sign init, mechanism {mech:#x} sLen {slen}"
+            );
+            assert_eq!(
+                fn_verify_init(session, &mut mechanism, hpub),
+                CKR_MECHANISM_PARAM_INVALID,
+                "verify init, mechanism {mech:#x} sLen {slen}"
+            );
+        }
+    }
+
+    testtokn.finalize();
+}
+
+/// Plaintext longer than the padding allows (k - 2 * hLen - 2 for OAEP,
+/// k - 11 for PKCS#1 v1.5) is CKR_DATA_LEN_RANGE, not CKR_DEVICE_ERROR from
+/// the OpenSSL encryption failure, like it already is for signatures.
+#[test]
+#[parallel]
+fn test_rsa_encrypt_data_len_range() {
+    let mut testtokn =
+        TestToken::initialized("test_rsa_encrypt_data_len_range", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let (hpub, hpri) = ret_or_panic!(generate_key_pair(
+        session,
+        CKM_RSA_PKCS_KEY_PAIR_GEN,
+        &[(CKA_MODULUS_BITS, 2048)],
+        &[],
+        &[(CKA_TOKEN, false), (CKA_ENCRYPT, true)],
+        &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_RSA),],
+        &[],
+        &[
+            (CKA_TOKEN, false),
+            (CKA_SENSITIVE, true),
+            (CKA_DECRYPT, true),
+        ],
+    ));
+
+    /* OAEP with SHA-256 on a 2048 bit key: 256 - 2 * 32 - 2 = 190 */
+    let params = CK_RSA_PKCS_OAEP_PARAMS {
+        hashAlg: CKM_SHA256,
+        mgf: CKG_MGF1_SHA256,
+        source: CKZ_DATA_SPECIFIED,
+        pSourceData: std::ptr::null_mut(),
+        ulSourceDataLen: 0,
+    };
+    let mechanism: CK_MECHANISM = CK_MECHANISM {
+        mechanism: CKM_RSA_PKCS_OAEP,
+        pParameter: &params as *const _ as CK_VOID_PTR,
+        ulParameterLen: sizeof!(CK_RSA_PKCS_OAEP_PARAMS),
+    };
+    let data = [0x41u8; 191];
+    let enc = ret_or_panic!(encrypt(session, hpub, &data[..190], &mechanism));
+    let dec = ret_or_panic!(decrypt(session, hpri, &enc, &mechanism));
+    assert_eq!(dec, &data[..190]);
+    err_or_panic!(
+        encrypt(session, hpub, &data, &mechanism),
+        CKR_DATA_LEN_RANGE
+    );
+
+    /* the failed operation is terminated, a new one can be started */
+    ret_or_panic!(encrypt(session, hpub, &data[..190], &mechanism));
+
+    /* Classic PKCS#1 v1.5 encryption is denied in FIPS mode:
+     * 256 - 11 = 245 */
+    #[cfg(not(feature = "fips"))]
+    {
+        let mechanism: CK_MECHANISM = CK_MECHANISM {
+            mechanism: CKM_RSA_PKCS,
+            pParameter: std::ptr::null_mut(),
+            ulParameterLen: 0,
+        };
+        let data = [0x41u8; 246];
+        ret_or_panic!(encrypt(session, hpub, &data[..245], &mechanism));
+        err_or_panic!(
+            encrypt(session, hpub, &data, &mechanism),
+            CKR_DATA_LEN_RANGE
+        );
+    }
+
+    testtokn.finalize();
+}
+
+/// An OAEP label length that comes without label data is refused instead
+/// of being taken as an empty label.
+#[test]
+#[parallel]
+fn test_rsa_oaep_label_without_data() {
+    let mut testtokn =
+        TestToken::initialized("test_rsa_oaep_label_without_data", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let (hpub, _) = ret_or_panic!(generate_key_pair(
+        session,
+        CKM_RSA_PKCS_KEY_PAIR_GEN,
+        &[(CKA_MODULUS_BITS, 2048)],
+        &[],
+        &[(CKA_TOKEN, false), (CKA_ENCRYPT, true)],
+        &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_RSA),],
+        &[],
+        &[(CKA_TOKEN, false), (CKA_DECRYPT, true)],
+    ));
+
+    let params = CK_RSA_PKCS_OAEP_PARAMS {
+        hashAlg: CKM_SHA256,
+        mgf: CKG_MGF1_SHA256,
+        source: CKZ_DATA_SPECIFIED,
+        pSourceData: std::ptr::null_mut(),
+        ulSourceDataLen: 8,
+    };
+    let mechanism: CK_MECHANISM = CK_MECHANISM {
+        mechanism: CKM_RSA_PKCS_OAEP,
+        pParameter: &params as *const _ as CK_VOID_PTR,
+        ulParameterLen: sizeof!(CK_RSA_PKCS_OAEP_PARAMS),
+    };
+    err_or_panic!(
+        encrypt(session, hpub, &[0x41u8; 16], &mechanism),
+        CKR_MECHANISM_PARAM_INVALID
+    );
+
+    testtokn.finalize();
+}
+
+/// C_Encrypt and C_Decrypt with a NULL output buffer ask for the size of the
+/// result. A raw RSA operation always produces k bytes, but the query used to
+/// fail with CKR_GENERAL_ERROR for CKM_RSA_X_509, so callers that size their
+/// buffer first, as PKCS#11 expects, could not use the mechanism at all.
+#[cfg(all(feature = "dynamic", not(feature = "fips")))]
+#[test]
+#[parallel]
+fn test_rsa_x509_length_query() {
+    let mut testtokn =
+        TestToken::initialized("test_rsa_x509_length_query", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let (hpub, hpri) = ret_or_panic!(generate_key_pair(
+        session,
+        CKM_RSA_PKCS_KEY_PAIR_GEN,
+        &[(CKA_MODULUS_BITS, 2048)],
+        &[],
+        &[(CKA_TOKEN, false), (CKA_ENCRYPT, true)],
+        &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_RSA),],
+        &[],
+        &[
+            (CKA_TOKEN, false),
+            (CKA_SENSITIVE, true),
+            (CKA_DECRYPT, true),
+        ],
+    ));
+
+    let mechanism: CK_MECHANISM = CK_MECHANISM {
+        mechanism: CKM_RSA_X_509,
+        pParameter: std::ptr::null_mut(),
+        ulParameterLen: 0,
+    };
+
+    /* The test helpers query the length first. Raw RSA takes a full modulus
+     * long input, with a leading zero byte it is smaller than the modulus. */
+    let mut data = [0x41u8; 256];
+    data[0] = 0;
+    let enc = ret_or_panic!(encrypt(session, hpub, &data, &mechanism));
+    assert_eq!(enc.len(), 256);
+    let dec = ret_or_panic!(decrypt(session, hpri, &enc, &mechanism));
+    assert_eq!(dec, data);
+
+    testtokn.finalize();
+}
