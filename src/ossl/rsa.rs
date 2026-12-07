@@ -11,7 +11,7 @@ use crate::hash::{hash_size, INVALID_HASH_SIZE};
 use crate::mechanism::{
     Decryption, Encryption, MechOperation, Sign, Verify, VerifySignature,
 };
-use crate::misc::{bytes_to_vec, zeromem, SecVec};
+use crate::misc::{param_bytes_to_vec, zeromem, SecVec};
 use crate::object::Object;
 use crate::ossl::common::{
     mech_type_to_digest_alg, osslctx, privkey_from_object, pubkey_from_object,
@@ -161,20 +161,21 @@ fn parse_sig_params(
             }
         }
         /* The salt has to fit in the encoded message:
-         * sLen <= emLen - hLen - 2, emLen = ceil((modBits - 1) / 8)
-         * (RFC 8017 section 9.1.1) */
-        let maxsalt = (pkey.get_bits()? - 1)
-            .div_ceil(8)
+         * sLen <= emLen - hLen - 2 (RFC 8017 section 9.1.1) */
+        let maxsalt = pkey
+            .get_size()?
             .saturating_sub(hash_size(params.hashAlg).saturating_add(2));
+        let saltlen = usize::try_from(params.sLen)
+            .map_err(|_| CKR_MECHANISM_PARAM_INVALID)?;
+        if saltlen > maxsalt {
+            return Err(CKR_MECHANISM_PARAM_INVALID)?;
+        }
         Ok((
             alg,
             Some(RsaPssParams {
                 digest: mdname,
                 mgf1: mgf1_to_digest_alg(params.mgf)?,
-                saltlen: usize::try_from(params.sLen)
-                    .ok()
-                    .filter(|&len| len <= maxsalt)
-                    .ok_or(CKR_MECHANISM_PARAM_INVALID)?,
+                saltlen,
             }),
         ))
     } else {
@@ -203,15 +204,10 @@ fn parse_enc_params(
                 }
                 CKZ_DATA_SPECIFIED => match params.ulSourceDataLen {
                     0 => None,
-                    _ => {
-                        if params.pSourceData.is_null() {
-                            return Err(CKR_MECHANISM_PARAM_INVALID)?;
-                        }
-                        Some(bytes_to_vec(
-                            params.pSourceData,
-                            params.ulSourceDataLen as usize,
-                        ))
-                    }
+                    _ => Some(param_bytes_to_vec!(
+                        params.pSourceData,
+                        params.ulSourceDataLen
+                    )?),
                 },
                 _ => return Err(CKR_MECHANISM_PARAM_INVALID)?,
             };
@@ -256,17 +252,13 @@ impl RsaPKCSOperation {
         }
     }
 
-    /// Helper to check a big endian public exponent, OpenSSL only generates
-    /// keys for exponents that are odd and greater than 1.
+    /// Helper to check a big endian public exponent, allow only 3 and 65537.
     fn valid_exponent(exponent: &[u8]) -> bool {
         let start = exponent
             .iter()
             .position(|&b| b != 0)
             .unwrap_or(exponent.len());
-        match &exponent[start..] {
-            [] | [1] => false,
-            [.., last] => last & 1 == 1,
-        }
+        matches!(&exponent[start..], [0x03] | [0x01, 0x00, 0x01])
     }
 
     /// Helper to get and validate the RSA key size from an `Object`.

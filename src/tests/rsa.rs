@@ -998,9 +998,8 @@ fn test_rsa_decrypt_buffer_too_small_reports_required_len() {
     testtokn.finalize();
 }
 
-/// A CKA_PUBLIC_EXPONENT that OpenSSL cannot generate a key for (empty, even
-/// or smaller than 3) is an invalid attribute value in the public key
-/// template, it must not surface as CKR_DEVICE_ERROR.
+/// A CKA_PUBLIC_EXPONENT other than 3 or 65537 is an invalid attribute value
+/// in the public key template, it must not surface as CKR_DEVICE_ERROR.
 #[test]
 #[parallel]
 fn test_rsa_keygen_invalid_public_exponent() {
@@ -1009,12 +1008,14 @@ fn test_rsa_keygen_invalid_public_exponent() {
     let session = testtokn.get_session(true);
     testtokn.login();
 
-    let invalid: [&[u8]; 7] = [
+    let invalid: [&[u8]; 9] = [
         &[],
         &[0x00],
         &[0x01],
         &[0x02],
         &[0x04],
+        &[0x05],
+        &[0x11],
         &[0x00, 0x00, 0x01],
         &[0x01, 0x00],
     ];
