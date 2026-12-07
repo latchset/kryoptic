@@ -49,16 +49,26 @@ fn parse_params(
     let params = mech.get_parameters::<CK_EDDSA_PARAMS>()?;
     let ctx = match params.ulContextDataLen {
         0 => None,
-        _ => Some(bytes_to_vec(
-            params.pContextData,
-            params.ulContextDataLen as usize,
-        )),
+        /* RFC 8032 limits the context to 255 octets */
+        1..=255 => {
+            if params.pContextData.is_null() {
+                return Err(CKR_MECHANISM_PARAM_INVALID)?;
+            }
+            Some(bytes_to_vec(
+                params.pContextData,
+                params.ulContextDataLen as usize,
+            ))
+        }
+        _ => return Err(CKR_MECHANISM_PARAM_INVALID)?,
     };
     if outlen == OUTLEN_ED25519 {
         if params.phFlag == CK_TRUE {
             return Ok((SigAlg::Ed25519ph, ctx));
         } else {
-            if cfg!(feature = "fips") {
+            /* Passing CK_EDDSA_PARAMS with phFlag != CK_TRUE selects
+             * Ed25519ctx, which is distinct from pure Ed25519 and requires
+             * a non-empty context in OpenSSL (and is unavailable in FIPS). */
+            if cfg!(feature = "fips") || ctx.is_none() {
                 return Err(CKR_MECHANISM_PARAM_INVALID)?;
             } else {
                 return Ok((SigAlg::Ed25519ctx, ctx));
