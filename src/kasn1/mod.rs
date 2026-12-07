@@ -96,7 +96,10 @@ impl Drop for DerEncBigUint<'_> {
 impl<'a> asn1::SimpleAsn1Readable<'a> for DerEncBigUint<'a> {
     const TAG: asn1::Tag = asn1::BigUint::TAG;
     /// Parses a DerEncBigUint from a data stream
-    fn parse_data(data: &'a [u8]) -> asn1::ParseResult<Self> {
+    fn parse_data(
+        data: &'a [u8],
+        _depth: asn1::Depth,
+    ) -> asn1::ParseResult<Self> {
         match DerEncBigUint::new(data) {
             Ok(x) => Ok(x),
             Err(_) => {
@@ -155,7 +158,10 @@ impl Drop for DerEncOctetString<'_> {
 impl<'a> asn1::SimpleAsn1Readable<'a> for DerEncOctetString<'a> {
     const TAG: asn1::Tag = asn1::Tag::primitive(0x04);
     /// Parses a DerEncOctetString from a data stream
-    fn parse_data(data: &'a [u8]) -> asn1::ParseResult<Self> {
+    fn parse_data(
+        data: &'a [u8],
+        _depth: asn1::Depth,
+    ) -> asn1::ParseResult<Self> {
         match DerEncOctetString::new(data) {
             Ok(x) => Ok(x),
             Err(_) => {
