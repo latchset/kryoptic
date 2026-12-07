@@ -154,10 +154,11 @@ impl ObjectCache {
     }
 
     /// Returns the next available unique handle ID and increments the internal counter.
-    pub fn mint_handle(&mut self) -> CK_OBJECT_HANDLE {
+    pub fn mint_handle(&mut self) -> Result<CK_OBJECT_HANDLE> {
         let next = self.next_handle;
-        self.next_handle += 1;
-        next
+        self.next_handle =
+            self.next_handle.checked_add(1).ok_or(CKR_GENERAL_ERROR)?;
+        Ok(next)
     }
 
     /// Clears all session objects associated with a specific session handle.
@@ -671,7 +672,7 @@ impl Token {
                 .store(&mut self.facilities, obj)
                 .map_err(|e| self.map_key_needed(e))?;
         } else {
-            handle = self.facilities.objects.mint_handle();
+            handle = self.facilities.objects.mint_handle()?;
             obj.set_handle(handle);
             obj.set_session(s_handle);
             self.facilities.objects.insert_session_object(handle, obj)?;
@@ -1043,4 +1044,24 @@ fn insert_builtin_object(
      * session objects are cleared on session closings */
     let _ = token.insert_object(CK_INVALID_HANDLE, obj)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_mint_handle_wrap_around() {
+        let mut cache = ObjectCache::new();
+        assert_eq!(cache.mint_handle().unwrap(), 1);
+        assert_eq!(cache.next_handle, 2);
+
+        cache.next_handle = CK_OBJECT_HANDLE::MAX - 1;
+        assert_eq!(cache.mint_handle().unwrap(), CK_OBJECT_HANDLE::MAX - 1);
+        assert_eq!(cache.next_handle, CK_OBJECT_HANDLE::MAX);
+
+        let err = cache.mint_handle().unwrap_err();
+        assert_eq!(err.rv(), CKR_GENERAL_ERROR);
+        assert_eq!(cache.next_handle, CK_OBJECT_HANDLE::MAX);
+    }
 }

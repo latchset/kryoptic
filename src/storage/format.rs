@@ -362,7 +362,7 @@ impl Storage for StdStorageFormat {
 
         let mut handle = obj.get_handle();
         if handle == CK_INVALID_HANDLE {
-            handle = facilities.objects.mint_handle();
+            handle = facilities.objects.mint_handle()?;
             facilities.objects.insert_token_object(
                 handle,
                 uid,
@@ -451,7 +451,7 @@ impl Storage for StdStorageFormat {
                 let handle = match facilities.objects.get_by_uid(&uid) {
                     Some(h) => h,
                     None => {
-                        let h = facilities.objects.mint_handle();
+                        let h = facilities.objects.mint_handle()?;
                         facilities.objects.insert_token_object(
                             h,
                             uid,

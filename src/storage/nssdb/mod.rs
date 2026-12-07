@@ -1306,7 +1306,7 @@ impl Storage for NSSStorage {
         tx.commit()?;
 
         /* create new handle for this object */
-        let handle = facilities.objects.mint_handle();
+        let handle = facilities.objects.mint_handle()?;
         facilities.objects.insert_token_object(
             handle,
             nss_id_format(table, nssobjid),
@@ -1413,7 +1413,7 @@ impl Storage for NSSStorage {
             let handle = match facilities.objects.get_by_uid(&id) {
                 Some(h) => h,
                 None => {
-                    let h = facilities.objects.mint_handle();
+                    let h = facilities.objects.mint_handle()?;
                     let (table, _) = nss_id_parse(&id)?;
                     let is_private = table == NSS_PRIVATE_TABLE;
                     facilities
