@@ -967,7 +967,7 @@ impl Token {
         o_handle: CK_OBJECT_HANDLE,
         template: &[CK_ATTRIBUTE],
     ) -> Result<CK_OBJECT_HANDLE> {
-        let obj = match self.facilities.objects.get_object_mut(o_handle) {
+        let obj = match self.facilities.objects.get_object(o_handle) {
             Some(o) => Cow::Borrowed(o),
             _ => {
                 let o = self
