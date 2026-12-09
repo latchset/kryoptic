@@ -100,6 +100,7 @@ fn test_init_token() {
         let mut vlevel: CK_ULONG = 0;
         let mut vflag: CK_ULONG = 0;
         let mut vauth: CK_ULONG = 0;
+        let mut vmodule_id = vec![0u8; 128];
         let mut extract_template = make_ptrs_template(&[
             (CKA_VALIDATION_TYPE, void_ptr!(&mut vtype), CK_ULONG_SIZE),
             (
@@ -114,6 +115,11 @@ fn test_init_token() {
                 void_ptr!(&mut vauth),
                 CK_ULONG_SIZE,
             ),
+            (
+                CKA_VALIDATION_MODULE_ID,
+                void_ptr!(vmodule_id.as_mut_ptr()),
+                vmodule_id.len(),
+            ),
         ]);
         let ret = fn_get_attribute_value(
             session,
@@ -127,6 +133,16 @@ fn test_init_token() {
         assert_eq!(vlevel, 1);
         assert_eq!(vflag, KRF_FIPS);
         assert_eq!(vauth, CKV_AUTHORITY_TYPE_NIST_CMVP);
+        let mod_len = extract_template[5].ulValueLen as usize;
+        let prov_info =
+            crate::fips::provider::get_fips_provider_info().unwrap();
+        let expected_module_id = format!(
+            "{} {} {}",
+            crate::defaults::MANUFACTURER_ID,
+            crate::defaults::TOKEN_LABEL,
+            prov_info.version.unwrap()
+        );
+        assert_eq!(&vmodule_id[..mod_len], expected_module_id.as_bytes());
     }
 
     assert_eq!(ret, CKR_OK);
