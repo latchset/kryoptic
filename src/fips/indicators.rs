@@ -4,8 +4,10 @@
 use std::sync::LazyLock;
 
 use crate::attribute::{Attribute, CkAttrs};
+use crate::defaults::{MANUFACTURER_ID, TOKEN_LABEL};
 use crate::ec::{get_oid_from_obj, oid_to_bits};
 use crate::error::Result;
+use crate::fips::provider::get_fips_provider_info;
 use crate::object::*;
 use crate::pkcs11::vendor::KRY_UNSPEC;
 use crate::pkcs11::*;
@@ -25,7 +27,15 @@ pub const KRF_FIPS: CK_ULONG = 1;
 /* TODO: These should be generated at build time */
 const VALIDATION_VERSION: [u8; 2] = [3u8, 0u8];
 const VALIDATION_LEVEL: CK_ULONG = 1;
-const MODULE_ID: &str = "Kryoptic FIPS Module - v1";
+static MODULE_ID: LazyLock<String> = LazyLock::new(|| {
+    let version = match get_fips_provider_info() {
+        Ok(info) => info
+            .version
+            .unwrap_or_else(|| "retrieval error".to_string()),
+        Err(_) => "retrieval error".to_string(),
+    };
+    format!("{MANUFACTURER_ID} {TOKEN_LABEL} {version}")
+});
 const COUNTRY: &str = "US";
 const CERTIFICATE: &str = "Pending";
 const CERTIFICATE_URI: &str = "";
@@ -1750,4 +1760,19 @@ pub fn is_approved(
 
     /* mechanism not found in the indicators table -- not allowed */
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_module_id() {
+        let prov_info = get_fips_provider_info().unwrap();
+        let expected = format!(
+            "{MANUFACTURER_ID} {TOKEN_LABEL} {}",
+            prov_info.version.unwrap()
+        );
+        assert_eq!(*MODULE_ID, expected);
+    }
 }
