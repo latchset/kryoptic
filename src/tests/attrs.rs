@@ -587,6 +587,9 @@ fn test_template_null_pvalue() {
         TestToken::initialized("test_template_null_pvalue", None);
     let session = testtokn.get_session(true);
 
+    /* login */
+    testtokn.login();
+
     // 1. C_CreateObject (data object) with CKA_TOKEN {NULL, 1}
     let cls: CK_OBJECT_CLASS = CKO_DATA;
     let tmpl = [
