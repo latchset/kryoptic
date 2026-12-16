@@ -44,6 +44,8 @@ const CREATE_META_TABLE: &str =
 const OBJECTS_TABLE: &str = "objects";
 const DROP_OBJ_TABLE: &str = "DROP TABLE objects";
 const CREATE_OBJ_TABLE: &str = "CREATE TABLE objects (id int NOT NULL, attr int NOT NULL, val blob, UNIQUE (id, attr))";
+const CREATE_OBJ_INDEX: &str =
+    "CREATE INDEX objects_attr_val_idx ON objects(attr, val)";
 
 /* search by filter constants */
 const SEARCH_ALL: &str = "SELECT * FROM objects";
@@ -423,6 +425,8 @@ impl StorageRaw for SqliteStorage {
         )?;
         let _ = tx.execute(DROP_OBJ_TABLE, params![]);
         tx.execute(CREATE_OBJ_TABLE, params![])
+            .map_err(bad_storage)?;
+        tx.execute(CREATE_OBJ_INDEX, params![])
             .map_err(bad_storage)?;
         tx.commit().map_err(bad_storage)
     }
