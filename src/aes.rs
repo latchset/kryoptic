@@ -119,6 +119,58 @@ pub(crate) fn check_key_len(len: usize) -> Result<()> {
     }
 }
 
+/// Internal interface for other mechanisms that need AES key wrapping
+/// as one step of a larger operation (for example the ECDH AES key
+/// wrap mechanisms, which derive a temporary AES key and then wrap
+/// with it). Callers go through here instead of assuming how AES is
+/// implemented, so the AES backend can change without touching them.
+///
+/// This is a mediated operation: `key` is raw key material created by
+/// the caller for this single use, not a token object, so no key
+/// usage attributes are checked. The temporary key object built from
+/// it never leaves this module and its value is zeroized on drop.
+fn temp_key_object(key: SecVec) -> Result<Object> {
+    check_key_len(key.len())?;
+    let mut obj = Object::new(CKO_SECRET_KEY);
+    obj.set_zeroize();
+    obj.set_attr(Attribute::from_ulong(CKA_KEY_TYPE, CKK_AES))?;
+    obj.set_attr(Attribute::from_sec_bytes(CKA_VALUE, key))?;
+    Ok(obj)
+}
+
+fn kwp_mechanism() -> CK_MECHANISM {
+    CK_MECHANISM {
+        mechanism: CKM_AES_KEY_WRAP_KWP,
+        pParameter: std::ptr::null_mut(),
+        ulParameterLen: 0,
+    }
+}
+
+/// Wraps `keydata` with the temporary AES `key` using
+/// CKM_AES_KEY_WRAP_KWP. An empty `output` queries the required
+/// length; a too small one returns CKR_BUFFER_TOO_SMALL with the
+/// required length.
+pub(crate) fn aes_kwp_wrap(
+    key: SecVec,
+    keydata: SecVec,
+    output: &mut [u8],
+) -> Result<usize> {
+    AesOperation::wrap(
+        &kwp_mechanism(),
+        &temp_key_object(key)?,
+        keydata,
+        output,
+    )
+}
+
+/// Unwraps `data` with the temporary AES `key` using
+/// CKM_AES_KEY_WRAP_KWP. A KWP integrity failure is
+/// CKR_WRAPPED_KEY_INVALID and a bad length is
+/// CKR_WRAPPED_KEY_LEN_RANGE, as for the mechanism itself.
+pub(crate) fn aes_kwp_unwrap(key: SecVec, data: &[u8]) -> Result<SecVec> {
+    AesOperation::unwrap(&kwp_mechanism(), &temp_key_object(key)?, data)
+}
+
 /// This is a specialized factory for objects of class CKO_SECRET_KEY
 /// and CKA_KEY_TYPE of value CKK_AES
 ///

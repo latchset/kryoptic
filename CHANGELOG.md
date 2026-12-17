@@ -4,7 +4,8 @@ All notable changes to this project should be documented in this file.
 
 ## [Unreleased]
 
-Unreleased changes
+* Added support for the ECDH AES key wrap mechanisms
+  CKM_ECDH_COF_AES_KEY_WRAP and CKM_ECDH_X_AES_KEY_WRAP
 
 ### What Changed
 
