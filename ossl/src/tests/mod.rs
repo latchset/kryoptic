@@ -255,3 +255,70 @@ fn test_get_octet_string_null() {
     assert!(res.is_err());
     assert_eq!(res.unwrap_err().kind(), crate::ErrorKind::NullPtr);
 }
+
+#[test]
+fn test_copy_params_pointer_types_deep_copy() {
+    use std::ffi::{c_char, c_void};
+
+    /* UTF8_PTR: data is a slot holding a pointer to the string */
+    let mut utf8_val = b"hello\0".to_vec();
+    let mut utf8_slot = utf8_val.as_mut_ptr() as *mut c_char;
+    let utf8_param = unsafe {
+        crate::bindings::OSSL_PARAM_construct_utf8_ptr(
+            c"test_utf8_ptr".as_ptr(),
+            &mut utf8_slot,
+            5,
+        )
+    };
+    /* OCTET_PTR: data_size is the size of the referenced data,
+     * larger than the pointer slot itself */
+    let mut octet_val: Vec<u8> = (0..32).collect();
+    let mut octet_slot = octet_val.as_mut_ptr() as *mut c_void;
+    let octet_param = unsafe {
+        crate::bindings::OSSL_PARAM_construct_octet_ptr(
+            c"test_octet_ptr".as_ptr(),
+            &mut octet_slot,
+            octet_val.len(),
+        )
+    };
+    let end = unsafe { crate::bindings::OSSL_PARAM_construct_end() };
+    let params = [utf8_param, octet_param, end];
+
+    let mut builder = crate::OsslParamBuilder::new();
+    builder.copy_params_from_ptr(params.as_ptr()).unwrap();
+    let copied = builder.finalize();
+
+    /* Mutating the originals must not affect the deep copy */
+    utf8_val[0] = b'X';
+    octet_val[0] = 0xff;
+
+    assert_eq!(
+        copied.get_utf8_string(c"test_utf8_ptr").unwrap().to_bytes(),
+        b"hello"
+    );
+    let octet = copied.get_octet_string(c"test_octet_ptr").unwrap();
+    assert_eq!(octet.len(), 32);
+    assert_eq!(octet[0], 0);
+    assert_eq!(octet[31], 31);
+}
+
+#[test]
+fn test_copy_params_pointer_types_null_referenced() {
+    use std::ffi::c_char;
+
+    let mut slot: *mut c_char = std::ptr::null_mut();
+    let param = unsafe {
+        crate::bindings::OSSL_PARAM_construct_utf8_ptr(
+            c"test_null_ptr".as_ptr(),
+            &mut slot,
+            0,
+        )
+    };
+    let end = unsafe { crate::bindings::OSSL_PARAM_construct_end() };
+    let params = [param, end];
+
+    let mut builder = crate::OsslParamBuilder::new();
+    let res = builder.copy_params_from_ptr(params.as_ptr());
+    assert!(res.is_err());
+    assert_eq!(res.unwrap_err().kind(), crate::ErrorKind::NullPtr);
+}

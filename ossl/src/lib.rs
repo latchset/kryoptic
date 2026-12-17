@@ -1090,26 +1090,46 @@ impl<'a> OsslParamBuilder<'a> {
         Ok(())
     }
 
-    /// Copies an existing `OSSL_PARAM` array into the builder.
+    /// Deep copies a single `OSSL_PARAM` into the builder.
     ///
-    /// This method performs a deep copy of each parameter, including its key
-    /// and data. This is useful for persisting parameters that may have been
-    /// returned by OpenSSL and point to temporary internal buffers.
-    /// Pointer parameters (`UTF8_PTR` and `OCTET_PTR`) are not supported
-    /// and return [`ErrorKind::BadArg`].
-    #[allow(dead_code)]
-    pub fn copy_params(&mut self, params: &[OSSL_PARAM]) -> Result<(), Error> {
-        for p in params {
-            if p.data_type == OSSL_PARAM_UTF8_PTR
-                || p.data_type == OSSL_PARAM_OCTET_PTR
-            {
-                return Err(Error::new(ErrorKind::BadArg));
-            }
-            if p.data.is_null() {
+    /// For pointer parameters (`UTF8_PTR` and `OCTET_PTR`) both the
+    /// pointer slot and the data it points to are copied, so the
+    /// resulting parameter does not reference the original buffers.
+    fn copy_one_param(&mut self, p: &OSSL_PARAM) -> Result<(), Error> {
+        if p.data.is_null() {
+            return Err(Error::new(ErrorKind::NullPtr));
+        }
+        let k = unsafe { CStr::from_ptr(p.key as *const c_char) };
+        let key = k.to_bytes_with_nul().to_vec();
+        let key_ptr = key.as_ptr() as *const c_char;
+        self.v.push(key);
+        let data_ptr = if p.data_type == OSSL_PARAM_UTF8_PTR
+            || p.data_type == OSSL_PARAM_OCTET_PTR
+        {
+            /* data points to a pointer slot; data_size is the size of
+             * the referenced data, not of the slot */
+            let referenced =
+                unsafe { std::ptr::read_unaligned(p.data as *const *const u8) };
+            if referenced.is_null() {
                 return Err(Error::new(ErrorKind::NullPtr));
             }
-            let k = unsafe { CStr::from_ptr(p.key as *const c_char) };
-            let key = k.to_bytes_with_nul().to_vec();
+            let val = if p.data_type == OSSL_PARAM_UTF8_PTR {
+                /* data_size may be 0 or the strlen() without the
+                 * terminating zero byte; copy the whole C string */
+                let cstr =
+                    unsafe { CStr::from_ptr(referenced as *const c_char) };
+                cstr.to_bytes_with_nul().to_vec()
+            } else {
+                unsafe { std::slice::from_raw_parts(referenced, p.data_size) }
+                    .to_vec()
+            };
+            let val_ptr = val.as_ptr();
+            self.v.push(val);
+            let slot = (val_ptr as usize).to_ne_bytes().to_vec();
+            let slot_ptr = slot.as_ptr() as *mut c_void;
+            self.v.push(slot);
+            slot_ptr
+        } else {
             let data_size = if p.data_type == OSSL_PARAM_UTF8_STRING {
                 /* For OSSL_PARAM_UTF8_STRING, OpenSSL gives the strlen() as
                  * size instead of the actual allocated size which include the
@@ -1122,16 +1142,31 @@ impl<'a> OsslParamBuilder<'a> {
                 std::slice::from_raw_parts(p.data as *const u8, data_size)
             }
             .to_vec();
-            let param = OSSL_PARAM {
-                key: key.as_ptr() as *const c_char,
-                data_type: p.data_type,
-                data: val.as_ptr() as *mut c_void,
-                data_size: p.data_size,
-                return_size: 0,
-            };
-            self.v.push(key);
+            let val_ptr = val.as_ptr() as *mut c_void;
             self.v.push(val);
-            self.p.to_mut().push(param);
+            val_ptr
+        };
+        self.p.to_mut().push(OSSL_PARAM {
+            key: key_ptr,
+            data_type: p.data_type,
+            data: data_ptr,
+            data_size: p.data_size,
+            return_size: p.return_size,
+        });
+        Ok(())
+    }
+
+    /// Copies an existing `OSSL_PARAM` array into the builder.
+    ///
+    /// This method performs a deep copy of each parameter, including its key
+    /// and data. This is useful for persisting parameters that may have been
+    /// returned by OpenSSL and point to temporary internal buffers.
+    /// Pointer parameters (`UTF8_PTR` and `OCTET_PTR`) are deep copied as
+    /// well: both the pointer slot and the referenced data are duplicated.
+    #[allow(dead_code)]
+    pub fn copy_params(&mut self, params: &[OSSL_PARAM]) -> Result<(), Error> {
+        for p in params {
+            self.copy_one_param(p)?;
         }
         Ok(())
     }
@@ -1141,8 +1176,8 @@ impl<'a> OsslParamBuilder<'a> {
     ///
     /// This method performs a deep copy of each parameter, including its key
     /// and data, until a terminating null parameter is encountered.
-    /// Pointer parameters (`UTF8_PTR` and `OCTET_PTR`) are not supported
-    /// and return [`ErrorKind::BadArg`].
+    /// Pointer parameters (`UTF8_PTR` and `OCTET_PTR`) are deep copied as
+    /// well: both the pointer slot and the referenced data are duplicated.
     pub fn copy_params_from_ptr(
         &mut self,
         ptr: *const OSSL_PARAM,
@@ -1157,37 +1192,7 @@ impl<'a> OsslParamBuilder<'a> {
                 if p.key.is_null() {
                     break;
                 }
-                if p.data_type == OSSL_PARAM_UTF8_PTR
-                    || p.data_type == OSSL_PARAM_OCTET_PTR
-                {
-                    return Err(Error::new(ErrorKind::BadArg));
-                }
-                if p.data.is_null() {
-                    return Err(Error::new(ErrorKind::NullPtr));
-                }
-                let k = CStr::from_ptr(p.key as *const c_char);
-                let key = k.to_bytes_with_nul().to_vec();
-                let data_size = if p.data_type == OSSL_PARAM_UTF8_STRING {
-                    /* For OSSL_PARAM_UTF8_STRING, OpenSSL gives the strlen() as
-                     * size instead of the actual allocated size which include the
-                     * terminating zero byte */
-                    p.data_size + 1
-                } else {
-                    p.data_size
-                };
-                let val =
-                    std::slice::from_raw_parts(p.data as *const u8, data_size)
-                        .to_vec();
-                let param = OSSL_PARAM {
-                    key: key.as_ptr() as *const c_char,
-                    data_type: p.data_type,
-                    data: val.as_ptr() as *mut c_void,
-                    data_size: p.data_size,
-                    return_size: 0,
-                };
-                self.v.push(key);
-                self.v.push(val);
-                self.p.to_mut().push(param);
+                self.copy_one_param(&p)?;
                 counter = counter.offset(1);
             }
         }
