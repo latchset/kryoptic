@@ -36,6 +36,22 @@ unsafe impl Send for CK_INTERFACE {}
 
 pub mod vendor;
 
+/* SHAKE digest mechanisms are not defined by the PKCS#11 3.2 headers
+ * vendored in this tree (only the CKM_SHAKE_*_KEY_DERIVATION and
+ * CKM_HASH_*_DSA_SHAKE* mechanisms are).  The values below are the
+ * ones assigned for CKM_SHAKE_128/CKM_SHAKE_256 in later drafts and
+ * already used by other tokens (e.g. Thales Luna), together with the
+ * CK_SHAKE_PARAMS parameter structure carrying the requested XOF
+ * output length in bytes. */
+pub const CKM_SHAKE_128: CK_MECHANISM_TYPE = 0x00000418;
+pub const CKM_SHAKE_256: CK_MECHANISM_TYPE = 0x00000419;
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct CK_SHAKE_PARAMS {
+    pub ulOutputLen: CK_ULONG,
+}
+
 macro_rules! const_to_elem {
     ($name:ident) => {
         ($name, stringify!($name))
@@ -164,7 +180,7 @@ pub fn ckrv_to_string(ckrv: CK_ULONG) -> String {
 }
 
 /// Static map with mech num -> mech name pairs
-static MECHMAP: [(CK_ULONG, &str); 470] = [
+static MECHMAP: [(CK_ULONG, &str); 472] = [
     const_to_elem!(CKM_AES_KEY_GEN),
     const_to_elem!(CKM_RSA_PKCS_KEY_PAIR_GEN),
     const_to_elem!(CKM_RSA_PKCS),
@@ -400,6 +416,8 @@ static MECHMAP: [(CK_ULONG, &str); 470] = [
     const_to_elem!(CKM_SHA3_384_KEY_DERIVE),
     const_to_elem!(CKM_SHA3_512_KEY_DERIVATION),
     const_to_elem!(CKM_SHA3_512_KEY_DERIVE),
+    const_to_elem!(CKM_SHAKE_128),
+    const_to_elem!(CKM_SHAKE_256),
     const_to_elem!(CKM_SHAKE_128_KEY_DERIVATION),
     const_to_elem!(CKM_SHAKE_128_KEY_DERIVE),
     const_to_elem!(CKM_SHAKE_256_KEY_DERIVATION),
