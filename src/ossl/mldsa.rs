@@ -369,7 +369,8 @@ impl MlDsaOperation {
             CKM_HASH_ML_DSA_SHA3_256 => op.setup_digest(CKM_SHA3_256)?,
             CKM_HASH_ML_DSA_SHA3_384 => op.setup_digest(CKM_SHA3_384)?,
             CKM_HASH_ML_DSA_SHA3_512 => op.setup_digest(CKM_SHA3_512)?,
-            /* TODO SHAKE hashes? */
+            CKM_HASH_ML_DSA_SHAKE128 => op.setup_digest(CKM_SHAKE_128)?,
+            CKM_HASH_ML_DSA_SHAKE256 => op.setup_digest(CKM_SHAKE_256)?,
             _ => return Err(CKR_MECHANISM_INVALID)?,
         };
 
@@ -459,7 +460,8 @@ impl MlDsaOperation {
             CKM_SHA3_256 => SHA3_256_NIST_OID,
             CKM_SHA3_384 => SHA3_384_NIST_OID,
             CKM_SHA3_512 => SHA3_512_NIST_OID,
-            /* TODO SHAKE hashes? */
+            CKM_SHAKE_128 => SHAKE128_OID,
+            CKM_SHAKE_256 => SHAKE256_OID,
             _ => return Err(CKR_MECHANISM_PARAM_INVALID)?,
         };
 
@@ -528,7 +530,7 @@ impl MlDsaOperation {
         signature: Option<&[u8]>,
     ) -> Result<()> {
         if self.state != OpIntState::Initialized {
-            return Err(CKR_OPERATION_NOT_INITIALIZED)?;
+            return Err(CKR_OPERATION_NOT_INITIALIZED)?
         }
         match self.mech {
             CKM_HASH_ML_DSA => {
@@ -566,7 +568,7 @@ impl MlDsaOperation {
                 /* CKM_HASH_ML_DSA is single-part only */
                 if self.mech == CKM_HASH_ML_DSA {
                     self.state = OpIntState::Finalized;
-                    return Err(CKR_OPERATION_NOT_INITIALIZED)?;
+                    return Err(CKR_OPERATION_NOT_INITIALIZED)?
                 }
                 self.state = OpIntState::Updated;
             }
@@ -590,7 +592,9 @@ impl MlDsaOperation {
             | CKM_HASH_ML_DSA_SHA3_224
             | CKM_HASH_ML_DSA_SHA3_256
             | CKM_HASH_ML_DSA_SHA3_384
-            | CKM_HASH_ML_DSA_SHA3_512 => self.digest_int_update(data)?,
+            | CKM_HASH_ML_DSA_SHA3_512
+            | CKM_HASH_ML_DSA_SHAKE128
+            | CKM_HASH_ML_DSA_SHAKE256 => self.digest_int_update(data)?,
             _ => return Err(CKR_GENERAL_ERROR)?,
         }
 
@@ -613,7 +617,7 @@ impl MlDsaOperation {
                 self.state = OpIntState::Finalized;
                 /* CKM_HASH_ML_DSA is single-part only */
                 if self.mech == CKM_HASH_ML_DSA {
-                    return Err(CKR_OPERATION_NOT_INITIALIZED)?;
+                    return Err(CKR_OPERATION_NOT_INITIALIZED)?
                 }
             }
         }
@@ -630,7 +634,9 @@ impl MlDsaOperation {
             | CKM_HASH_ML_DSA_SHA3_224
             | CKM_HASH_ML_DSA_SHA3_256
             | CKM_HASH_ML_DSA_SHA3_384
-            | CKM_HASH_ML_DSA_SHA3_512 => {
+            | CKM_HASH_ML_DSA_SHA3_512
+            | CKM_HASH_ML_DSA_SHAKE128
+            | CKM_HASH_ML_DSA_SHAKE256 => {
                 let mut hash = vec![0u8; self.hashsize];
                 self.digest_int_final(hash.as_mut_slice())?;
                 self.verify_hash(hash.as_slice(), signature)?
@@ -648,7 +654,7 @@ impl MlDsaOperation {
 impl Sign for MlDsaOperation {
     fn sign(&mut self, data: &[u8], signature: &mut [u8]) -> Result<()> {
         if self.state != OpIntState::Initialized {
-            return Err(CKR_OPERATION_NOT_INITIALIZED)?;
+            return Err(CKR_OPERATION_NOT_INITIALIZED)?
         }
         match self.mech {
             CKM_HASH_ML_DSA => {
@@ -687,7 +693,7 @@ impl Sign for MlDsaOperation {
                 /* CKM_HASH_ML_DSA is single-part only */
                 if self.mech == CKM_HASH_ML_DSA {
                     self.state = OpIntState::Finalized;
-                    return Err(CKR_OPERATION_NOT_INITIALIZED)?;
+                    return Err(CKR_OPERATION_NOT_INITIALIZED)?
                 }
                 self.state = OpIntState::Updated;
             }
@@ -707,7 +713,7 @@ impl Sign for MlDsaOperation {
             CKM_HASH_ML_DSA => {
                 /* CKM_HASH_ML_DSA is single-part only */
                 self.state = OpIntState::Finalized;
-                return Err(CKR_OPERATION_NOT_INITIALIZED)?;
+                return Err(CKR_OPERATION_NOT_INITIALIZED)?
             }
             CKM_HASH_ML_DSA_SHA224
             | CKM_HASH_ML_DSA_SHA256
@@ -716,7 +722,9 @@ impl Sign for MlDsaOperation {
             | CKM_HASH_ML_DSA_SHA3_224
             | CKM_HASH_ML_DSA_SHA3_256
             | CKM_HASH_ML_DSA_SHA3_384
-            | CKM_HASH_ML_DSA_SHA3_512 => self.digest_int_update(data)?,
+            | CKM_HASH_ML_DSA_SHA3_512
+            | CKM_HASH_ML_DSA_SHAKE128
+            | CKM_HASH_ML_DSA_SHAKE256 => self.digest_int_update(data)?,
             _ => return Err(CKR_GENERAL_ERROR)?,
         }
 
@@ -736,7 +744,7 @@ impl Sign for MlDsaOperation {
                 self.state = OpIntState::Finalized;
                 /* CKM_HASH_ML_DSA is single-part only */
                 if self.mech == CKM_HASH_ML_DSA {
-                    return Err(CKR_OPERATION_NOT_INITIALIZED)?;
+                    return Err(CKR_OPERATION_NOT_INITIALIZED)?
                 }
             }
         }
@@ -753,7 +761,9 @@ impl Sign for MlDsaOperation {
             | CKM_HASH_ML_DSA_SHA3_224
             | CKM_HASH_ML_DSA_SHA3_256
             | CKM_HASH_ML_DSA_SHA3_384
-            | CKM_HASH_ML_DSA_SHA3_512 => {
+            | CKM_HASH_ML_DSA_SHA3_512
+            | CKM_HASH_ML_DSA_SHAKE128
+            | CKM_HASH_ML_DSA_SHAKE256 => {
                 let mut hash = vec![0u8; self.hashsize];
                 self.digest_int_final(hash.as_mut_slice())?;
                 self.sign_hash(hash.as_slice(), signature)?

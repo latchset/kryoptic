@@ -488,3 +488,197 @@ fn test_hashes_digest_save_restore() {
 
     testtokn.finalize();
 }
+
+#[test]
+#[parallel]
+fn test_shake_digest() {
+    let mut testtokn = TestToken::initialized("test_shake_digest", None);
+    let session = testtokn.get_session(false);
+
+    /* mechanisms are advertised, with the digest flag */
+    let mut count: CK_ULONG = 0;
+    let ret = fn_get_mechanism_list(
+        testtokn.get_slot(),
+        std::ptr::null_mut(),
+        &mut count,
+    );
+    assert_eq!(ret, CKR_OK);
+    let mut mechs: Vec<CK_MECHANISM_TYPE> = vec![0; count as usize];
+    let ret = fn_get_mechanism_list(
+        testtokn.get_slot(),
+        mechs.as_mut_ptr() as CK_MECHANISM_TYPE_PTR,
+        &mut count,
+    );
+    assert_eq!(ret, CKR_OK);
+    for mech in [
+        CKM_SHAKE_128,
+        CKM_SHAKE_256,
+        CKM_SHAKE_128_KEY_DERIVATION,
+        CKM_SHAKE_256_KEY_DERIVATION,
+    ] {
+        assert!(mechs.contains(&mech), "mechanism {mech:#x} not listed");
+    }
+    let mut info: CK_MECHANISM_INFO = Default::default();
+    let ret =
+        fn_get_mechanism_info(testtokn.get_slot(), CKM_SHAKE_128, &mut info);
+    assert_eq!(ret, CKR_OK);
+    assert_eq!(info.flags & CKF_DIGEST, CKF_DIGEST);
+
+    /* NIST SHAKE known-answer vectors for "abc", at the default
+     * output lengths (SHAKE128: 32 bytes, SHAKE256: 64 bytes) */
+    for (mech, expected) in [
+        (
+            CKM_SHAKE_128,
+            "5881092dd818bf5cf8a3ddb793fbcba74097d5c526a6d35f97b83351940f2cc8",
+        ),
+        (
+            CKM_SHAKE_256,
+            "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739\
+             d5a15bef186a5386c75744c0527e1faa9f8726e462a12a4feb06bd8801e751e4",
+        ),
+    ] {
+        let expected = hex::decode(expected).expect("failed to decode hash");
+        let mut mechanism = CK_MECHANISM {
+            mechanism: mech,
+            pParameter: std::ptr::null_mut(),
+            ulParameterLen: 0,
+        };
+        let mut data = b"abc".to_vec();
+        assert_eq!(fn_digest_init(session, &mut mechanism), CKR_OK);
+        let mut digest = vec![0u8; expected.len()];
+        let mut digest_len = digest.len() as CK_ULONG;
+        assert_eq!(
+            fn_digest(
+                session,
+                data.as_mut_ptr(),
+                data.len() as CK_ULONG,
+                digest.as_mut_ptr(),
+                &mut digest_len,
+            ),
+            CKR_OK
+        );
+        assert_eq!(digest_len as usize, expected.len());
+        assert_eq!(digest, expected);
+    }
+
+    /* Explicit output length via CK_SHAKE_PARAMS, multi-part.
+     * SHAKE256("abc") squeezed to 16 bytes. */
+    let expected =
+        hex::decode("483366601360a8771c6863080cc4114d").expect("decode");
+    let mut params = CK_SHAKE_PARAMS { ulOutputLen: 16 };
+    let mut mechanism = CK_MECHANISM {
+        mechanism: CKM_SHAKE_256,
+        pParameter: &mut params as *mut _ as CK_VOID_PTR,
+        ulParameterLen: sizeof!(CK_SHAKE_PARAMS),
+    };
+    assert_eq!(fn_digest_init(session, &mut mechanism), CKR_OK);
+    let mut data = b"ab".to_vec();
+    assert_eq!(
+        fn_digest_update(session, data.as_mut_ptr(), data.len() as CK_ULONG),
+        CKR_OK
+    );
+    let mut data = b"c".to_vec();
+    assert_eq!(
+        fn_digest_update(session, data.as_mut_ptr(), data.len() as CK_ULONG),
+        CKR_OK
+    );
+    let mut digest_len: CK_ULONG = 0;
+    assert_eq!(
+        fn_digest_final(session, std::ptr::null_mut(), &mut digest_len),
+        CKR_OK
+    );
+    assert_eq!(digest_len, 16);
+    let mut digest = vec![0u8; 16];
+    assert_eq!(
+        fn_digest_final(session, digest.as_mut_ptr(), &mut digest_len),
+        CKR_OK
+    );
+    assert_eq!(digest, expected);
+
+    /* Invalid output lengths are rejected */
+    for bad in [0, 2049] {
+        let mut params = CK_SHAKE_PARAMS { ulOutputLen: bad };
+        let mut mechanism = CK_MECHANISM {
+            mechanism: CKM_SHAKE_128,
+            pParameter: &mut params as *mut _ as CK_VOID_PTR,
+            ulParameterLen: sizeof!(CK_SHAKE_PARAMS),
+        };
+        assert_eq!(
+            fn_digest_init(session, &mut mechanism),
+            CKR_MECHANISM_PARAM_INVALID
+        );
+    }
+
+    testtokn.finalize();
+}
+
+#[test]
+#[parallel]
+fn test_shake_key_derivation() {
+    let mut testtokn =
+        TestToken::initialized("test_shake_key_derivation", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let key = [0x55u8; 16];
+    let handle = ret_or_panic!(import_object(
+        session,
+        CKO_SECRET_KEY,
+        &[(CKA_KEY_TYPE, CKK_GENERIC_SECRET)],
+        &[(CKA_VALUE, &key)],
+        &[(CKA_DERIVE, true), (CKA_EXTRACTABLE, true)],
+    ));
+
+    /* As an XOF, SHAKE128 derivation may produce more than the
+     * 32-byte default hash length: here 48 bytes, which must equal
+     * SHAKE128(key) squeezed to 48 bytes. */
+    let expected = hex::decode(
+        "f91841ed76846d7e4973eb8caeeeab3cecace79d1f6f03265788fe464d14fd5\
+         6251b588e7e382a00c06b69ff23a4a287",
+    )
+    .expect("decode");
+    let derive_template = make_attr_template(
+        &[
+            (CKA_CLASS, CKO_SECRET_KEY),
+            (CKA_KEY_TYPE, CKK_GENERIC_SECRET),
+            (CKA_VALUE_LEN, 48),
+        ],
+        &[],
+        &[(CKA_SENSITIVE, false), (CKA_EXTRACTABLE, true)],
+    );
+    let mut derive_mech = CK_MECHANISM {
+        mechanism: CKM_SHAKE_128_KEY_DERIVATION,
+        pParameter: std::ptr::null_mut(),
+        ulParameterLen: 0,
+    };
+    let mut derived = CK_INVALID_HANDLE;
+    assert_eq!(
+        fn_derive_key(
+            session,
+            &mut derive_mech,
+            handle,
+            derive_template.as_ptr() as *mut _,
+            derive_template.len() as CK_ULONG,
+            &mut derived,
+        ),
+        CKR_OK
+    );
+    let mut value = vec![0u8; 48];
+    let mut extract_template = [CK_ATTRIBUTE {
+        type_: CKA_VALUE,
+        pValue: value.as_mut_ptr() as CK_VOID_PTR,
+        ulValueLen: value.len() as CK_ULONG,
+    }];
+    assert_eq!(
+        fn_get_attribute_value(
+            session,
+            derived,
+            extract_template.as_mut_ptr(),
+            extract_template.len() as CK_ULONG,
+        ),
+        CKR_OK
+    );
+    assert_eq!(value, expected);
+
+    testtokn.finalize();
+}
