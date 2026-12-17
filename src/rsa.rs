@@ -10,12 +10,14 @@ use std::sync::LazyLock;
 
 use crate::attribute::{Attribute, CkAttrs};
 use crate::error::Result;
+use crate::hash::{hash_size, INVALID_HASH_SIZE};
 use crate::kasn1::{pkcs, DerEncBigUint, PrivateKeyInfo};
 use crate::mechanism::*;
 use crate::misc::SecVec;
 use crate::object::*;
 use crate::ossl::rsa::*;
 use crate::pkcs11::*;
+use crate::CSPRNG;
 
 use asn1;
 
@@ -29,7 +31,9 @@ fn rsa_raw_mech_info(mtype: CK_MECHANISM_TYPE) -> MechanismInfo {
             | CKF_SIGN
             | CKF_VERIFY
             | CKF_WRAP
-            | CKF_UNWRAP,
+            | CKF_UNWRAP
+            | CKF_ENCAPSULATE
+            | CKF_DECAPSULATE,
         KeySizeKind::Bits,
         Some(CKK_RSA),
     )
@@ -179,11 +183,69 @@ static RSA_MECHS: LazyLock<[Box<dyn Mechanism>; RSA_MECHS_LEN]> =
             Box::new(RsaPKCSMechanism {
                 minfo: rsa_mech_info(
                     CKM_RSA_PKCS_OAEP,
-                    CKF_ENCRYPT | CKF_DECRYPT | CKF_WRAP | CKF_UNWRAP,
+                    CKF_ENCRYPT
+                        | CKF_DECRYPT
+                        | CKF_WRAP
+                        | CKF_UNWRAP
+                        | CKF_ENCAPSULATE
+                        | CKF_DECAPSULATE,
                 ),
             }),
         ]
     });
+
+/// Mechanisms that PKCS#11 3.2 defines for RSA key encapsulation:
+/// CKM_RSA_PKCS (6.1.6), CKM_RSA_PKCS_OAEP (6.1.8) and
+/// CKM_RSA_X_509 (6.1.12, RSASVE from SP 800-56B).
+fn rsa_encap_mech(mech_type: CK_MECHANISM_TYPE) -> bool {
+    matches!(mech_type, CKM_RSA_PKCS | CKM_RSA_PKCS_OAEP | CKM_RSA_X_509)
+}
+
+/// Validates mechanism parameters that do not need the key: the
+/// PKCS#1 v1.5 and raw mechanisms take no parameter, OAEP requires
+/// a CK_RSA_PKCS_OAEP_PARAMS (fully validated when the operation is
+/// initialized in the ossl layer).
+fn rsa_encap_check_params(mech: &CK_MECHANISM) -> Result<()> {
+    match mech.mechanism {
+        CKM_RSA_PKCS | CKM_RSA_X_509 => {
+            if mech.ulParameterLen != 0 || !mech.pParameter.is_null() {
+                return Err(CKR_MECHANISM_PARAM_INVALID)?;
+            }
+            Ok(())
+        }
+        CKM_RSA_PKCS_OAEP => {
+            mech.get_parameters::<CK_RSA_PKCS_OAEP_PARAMS>()?;
+            Ok(())
+        }
+        _ => Err(CKR_MECHANISM_INVALID)?,
+    }
+}
+
+/// Maximum secret length that fits in one RSA operation with this
+/// mechanism and modulus size. For raw RSA the secret is the full
+/// modulus-sized RSASVE value.
+fn rsa_encap_max_secret(
+    mech: &CK_MECHANISM,
+    modulus_len: usize,
+) -> Result<usize> {
+    match mech.mechanism {
+        CKM_RSA_X_509 => Ok(modulus_len),
+        CKM_RSA_PKCS => {
+            modulus_len.checked_sub(11).ok_or(CKR_KEY_SIZE_RANGE.into())
+        }
+        CKM_RSA_PKCS_OAEP => {
+            let params = mech.get_parameters::<CK_RSA_PKCS_OAEP_PARAMS>()?;
+            let hlen = match hash_size(params.hashAlg) {
+                INVALID_HASH_SIZE => return Err(CKR_MECHANISM_PARAM_INVALID)?,
+                h => h,
+            };
+            modulus_len
+                .checked_sub(2 * hlen + 2)
+                .ok_or(CKR_KEY_SIZE_RANGE.into())
+        }
+        _ => Err(CKR_MECHANISM_INVALID)?,
+    }
+}
 
 /// The static RSA Public Key factory.
 static PUBLIC_KEY_FACTORY: LazyLock<Box<dyn ObjectFactory>> =
@@ -893,6 +955,146 @@ impl Mechanism for RsaPKCSMechanism {
         let keydata =
             RsaPKCSOperation::unwrap(mech, wrapping_key, data, &self.info())?;
         key_template
+            .as_key_factory()?
+            .import_from_wrapped(keydata, template)
+    }
+
+    /// The ciphertext is one RSA block, so its length is the
+    /// modulus length.
+    fn encapsulate_ciphertext_len(&self, key: &Object) -> Result<usize> {
+        if !rsa_encap_mech(self.minfo.mech_type()) {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
+        key.check_key_ops(CKO_PUBLIC_KEY, CKK_RSA, CKA_ENCAPSULATE)?;
+        Ok(key.get_attr_as_bytes(CKA_MODULUS)?.len())
+    }
+
+    /// Encapsulates with RSA: a fresh secret key is generated for
+    /// the template and encrypted under the public key, exactly as
+    /// if it had been wrapped with the same mechanism. Raw RSA
+    /// (CKM_RSA_X_509) follows RSASVE instead: the secret is a
+    /// random modulus-sized value below the modulus.
+    fn encapsulate(
+        &self,
+        mech: &CK_MECHANISM,
+        key: &Object,
+        key_factory: &Box<dyn ObjectFactory>,
+        template: &[CK_ATTRIBUTE],
+        ciphertext: &mut [u8],
+    ) -> Result<(Object, usize)> {
+        if self.info().flags & CKF_ENCAPSULATE != CKF_ENCAPSULATE
+            || mech.mechanism != self.minfo.mech_type()
+            || !rsa_encap_mech(mech.mechanism)
+        {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
+        rsa_encap_check_params(mech)?;
+        key.check_key_ops(CKO_PUBLIC_KEY, CKK_RSA, CKA_ENCAPSULATE)?;
+        let modulus = key.get_attr_as_bytes(CKA_MODULUS)?.clone();
+        let max_secret = rsa_encap_max_secret(mech, modulus.len())?;
+
+        let secret_len =
+            match template.iter().find(|x| x.type_ == CKA_VALUE_LEN) {
+                Some(a) => {
+                    let len = usize::try_from(a.to_ulong()?)?;
+                    if mech.mechanism == CKM_RSA_X_509 && len != modulus.len() {
+                        return Err(CKR_TEMPLATE_INCONSISTENT)?;
+                    }
+                    if len == 0 || len > max_secret {
+                        return Err(CKR_TEMPLATE_INCONSISTENT)?;
+                    }
+                    len
+                }
+                None => {
+                    if mech.mechanism == CKM_RSA_X_509 {
+                        modulus.len()
+                    } else {
+                        match key_factory
+                            .as_secret_key_factory()?
+                            .recommend_key_size(max_secret)
+                        {
+                            Ok(len) => len,
+                            Err(_) => return Err(CKR_TEMPLATE_INCONSISTENT)?,
+                        }
+                    }
+                }
+            };
+
+        /* Create the output object first so an invalid template
+         * fails before a secret is generated */
+        let mut obj = key_factory
+            .as_key_factory()?
+            .create_key_object(template, KeyOrigin::Kem)?;
+        key_factory.as_secret_key_factory()?;
+
+        let mut secret = SecVec::sized(secret_len);
+        loop {
+            CSPRNG.with(|rng| rng.borrow_mut().generate_random(&mut secret))?;
+            /* RSASVE picks a value in [0, modulus); the other
+             * mechanisms pad, so any secret of this length fits */
+            if mech.mechanism != CKM_RSA_X_509
+                || secret.as_ref() < modulus.as_slice()
+            {
+                break;
+            }
+        }
+        /* set_key validates the length for the key type (for
+         * example AES only allows 16/24/32) before we encrypt */
+        key_factory
+            .as_secret_key_factory()?
+            .set_key(&mut obj, secret.as_ref().to_vec().into())?;
+
+        if ciphertext.len() < modulus.len() {
+            return Err(CKR_BUFFER_TOO_SMALL)?;
+        }
+        let outlen = RsaPKCSOperation::wrap(
+            mech,
+            key,
+            secret,
+            ciphertext,
+            &self.info(),
+        )?;
+        Ok((obj, outlen))
+    }
+
+    /// Decapsulates with RSA, exactly equivalent to unwrapping
+    /// with the same mechanism, except that the output must be a
+    /// secret key. Raw RSA returns the full modulus-sized value.
+    fn decapsulate(
+        &self,
+        mech: &CK_MECHANISM,
+        key: &Object,
+        key_factory: &Box<dyn ObjectFactory>,
+        template: &[CK_ATTRIBUTE],
+        ciphertext: &[u8],
+    ) -> Result<Object> {
+        if self.info().flags & CKF_DECAPSULATE != CKF_DECAPSULATE
+            || mech.mechanism != self.minfo.mech_type()
+            || !rsa_encap_mech(mech.mechanism)
+        {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
+        rsa_encap_check_params(mech)?;
+        key.check_key_ops(CKO_PRIVATE_KEY, CKK_RSA, CKA_DECAPSULATE)?;
+        let modulus_len = key.get_attr_as_bytes(CKA_MODULUS)?.len();
+        if ciphertext.len() != modulus_len {
+            return Err(CKR_WRAPPED_KEY_LEN_RANGE)?;
+        }
+        if mech.mechanism == CKM_RSA_X_509 {
+            if let Some(a) = template.iter().find(|x| x.type_ == CKA_VALUE_LEN)
+            {
+                if usize::try_from(a.to_ulong()?)? != modulus_len {
+                    return Err(CKR_TEMPLATE_INCONSISTENT)?;
+                }
+            }
+        }
+        /* The output of decapsulation is a secret key, not an
+         * arbitrary unwrapped object */
+        key_factory.as_secret_key_factory()?;
+
+        let keydata =
+            RsaPKCSOperation::unwrap(mech, key, ciphertext, &self.info())?;
+        key_factory
             .as_key_factory()?
             .import_from_wrapped(keydata, template)
     }
