@@ -18,7 +18,7 @@ use crate::ossl::ecdh::ECDHOperation;
 use crate::ossl::ecdh::{ecdh_aes_unwrap, ecdh_aes_wrap};
 
 #[cfg(feature = "aes")]
-const ECDH_MECHS_LEN: usize = 5;
+const ECDH_MECHS_LEN: usize = 4;
 #[cfg(not(feature = "aes"))]
 const ECDH_MECHS_LEN: usize = 2;
 
@@ -48,22 +48,11 @@ static ECDH_MECHS: LazyLock<[Box<dyn Mechanism>; ECDH_MECHS_LEN]> =
             }),
             /* The ECDH AES key wrap mechanisms need the AES key wrap
              * (KWP) implementation, so they are only registered when
-             * the aes feature is enabled. CKM_ECDH_AES_KEY_WRAP is
-             * deprecated in PKCS#11 3.2 in favour of the COF and X
-             * variants, but is kept for compatibility with existing
-             * applications; it accepts both EC and Montgomery keys,
-             * hence no single key type. */
-            #[cfg(feature = "aes")]
-            Box::new(ECDHMechanism {
-                minfo: MechanismInfo::new(
-                    CKM_ECDH_AES_KEY_WRAP,
-                    MIN_EC_SIZE_BITS,
-                    MAX_EC_SIZE_BITS,
-                    CKF_WRAP | CKF_UNWRAP | COMMON_CKF_EC_FLAGS,
-                    KeySizeKind::Bits,
-                    None,
-                ),
-            }),
+             * the aes feature is enabled. The deprecated
+             * CKM_ECDH_AES_KEY_WRAP is not implemented: no application
+             * is known to require it, and the COF variant (for CKK_EC
+             * keys) and the X variant (for CKK_EC_MONTGOMERY keys)
+             * cover the same use. */
             #[cfg(feature = "aes")]
             Box::new(ECDHMechanism {
                 minfo: MechanismInfo::new(
@@ -125,7 +114,7 @@ impl Mechanism for ECDHMechanism {
     }
 
     /// Wraps a key with an EC or Montgomery public key using the
-    /// ECDH AES key wrap mechanisms (PKCS#11 3.2 6.3.20 to 6.3.22).
+    /// ECDH AES key wrap mechanisms (PKCS#11 3.2 6.3.21 and 6.3.22).
     ///
     /// The target key is exported by its factory first, so a private
     /// key is wrapped as its PKCS#8 PrivateKeyInfo encoding.
@@ -150,7 +139,7 @@ impl Mechanism for ECDHMechanism {
     }
 
     /// Unwraps a key with an EC or Montgomery private key using the
-    /// ECDH AES key wrap mechanisms (PKCS#11 3.2 6.3.20 to 6.3.22),
+    /// ECDH AES key wrap mechanisms (PKCS#11 3.2 6.3.21 and 6.3.22),
     /// importing the result through the target key factory.
     #[cfg(feature = "aes")]
     fn unwrap_key(

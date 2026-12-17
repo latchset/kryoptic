@@ -931,7 +931,7 @@ fn test_ecdh_derive_wrong_base_key_type() {
     testtokn.finalize();
 }
 
-/* ECDH AES key wrap (PKCS#11 3.2 6.3.20 to 6.3.23): the wrapping
+/* ECDH AES key wrap (PKCS#11 3.2 6.3.21 to 6.3.23): the wrapping
  * key is an EC or Montgomery public key, a temporary transport key
  * pair is generated on the same curve, the temporary AES key is
  * derived with ECDH and the target key is wrapped with
@@ -1021,7 +1021,8 @@ fn test_ecdh_aes_key_wrap_ec() {
     let session = testtokn.get_session(true);
     testtokn.login();
 
-    /* The three mechanisms are advertised with wrap/unwrap flags */
+    /* The two mechanisms are advertised with wrap/unwrap flags, and
+     * the deprecated CKM_ECDH_AES_KEY_WRAP is not */
     let mut count: CK_ULONG = 0;
     let ret = fn_get_mechanism_list(
         testtokn.get_slot(),
@@ -1036,11 +1037,8 @@ fn test_ecdh_aes_key_wrap_ec() {
         &mut count,
     );
     assert_eq!(ret, CKR_OK);
-    for mech in [
-        CKM_ECDH_AES_KEY_WRAP,
-        CKM_ECDH_COF_AES_KEY_WRAP,
-        CKM_ECDH_X_AES_KEY_WRAP,
-    ] {
+    assert!(!mechs.contains(&CKM_ECDH_AES_KEY_WRAP));
+    for mech in [CKM_ECDH_COF_AES_KEY_WRAP, CKM_ECDH_X_AES_KEY_WRAP] {
         assert!(mechs.contains(&mech), "mechanism {mech:#x} not listed");
         let mut info: CK_MECHANISM_INFO = Default::default();
         let ret = fn_get_mechanism_info(testtokn.get_slot(), mech, &mut info);
@@ -1200,13 +1198,13 @@ fn test_ecdh_aes_key_wrap_ec() {
         assert_eq!(ret, CKR_WRAPPED_KEY_LEN_RANGE, "cut at {cut}");
     }
 
-    /* Deprecated mechanism with CKD_NULL and an AES-256 temporary
-     * key, wrapping the EC private key itself (PKCS#8 target) */
+    /* COF variant with CKD_NULL and an AES-256 temporary key,
+     * wrapping the EC private key itself (PKCS#8 target) */
     let pri_value = ret_or_panic!(extract_value(session, prikey, CKA_VALUE));
     let mut blob = vec![0u8; 1024];
     let (ret, len) = ecdh_aes_wrap_rv(
         session,
-        CKM_ECDH_AES_KEY_WRAP,
+        CKM_ECDH_COF_AES_KEY_WRAP,
         256,
         CKD_NULL,
         &mut [],
@@ -1229,7 +1227,7 @@ fn test_ecdh_aes_key_wrap_ec() {
     );
     let (ret, unwrapped) = ecdh_aes_unwrap_rv(
         session,
-        CKM_ECDH_AES_KEY_WRAP,
+        CKM_ECDH_COF_AES_KEY_WRAP,
         256,
         CKD_NULL,
         &mut [],
@@ -1435,10 +1433,10 @@ fn test_ecdh_aes_key_wrap_montgomery() {
         &[(CKA_SENSITIVE, false), (CKA_EXTRACTABLE, true)],
     );
 
-    /* Both the X variant and the deprecated mechanism wrap with a
-     * Montgomery key; the blob starts with the raw 32 byte transport
-     * public value, followed by KWP of 24 bytes (32 bytes) */
-    for mech in [CKM_ECDH_X_AES_KEY_WRAP, CKM_ECDH_AES_KEY_WRAP] {
+    /* The X variant wraps with a Montgomery key; the blob starts
+     * with the raw 32 byte transport public value, followed by KWP
+     * of 24 bytes (32 bytes) */
+    for mech in [CKM_ECDH_X_AES_KEY_WRAP] {
         let mut shared = b"montgomery".to_vec();
         let mut blob = vec![0u8; 256];
         let (ret, len) = ecdh_aes_wrap_rv(

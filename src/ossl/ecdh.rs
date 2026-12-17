@@ -4,22 +4,20 @@
 //! This module implements ECDH (Elliptic Curve Diffie-Hellman) key derivation
 //! functionalities according to PKCS#11 standards (CKM_ECDH1_DERIVE,
 //! CKM_ECDH1_COFACTOR_DERIVE) using the OpenSSL EVP_PKEY_derive API, as well
-//! as the ECDH AES key wrap mechanisms (CKM_ECDH_AES_KEY_WRAP,
-//! CKM_ECDH_COF_AES_KEY_WRAP and CKM_ECDH_X_AES_KEY_WRAP, PKCS#11 3.2
-//! sections 6.3.20 to 6.3.23) built on top of that derivation.
+//! as the ECDH AES key wrap mechanisms (CKM_ECDH_COF_AES_KEY_WRAP and
+//! CKM_ECDH_X_AES_KEY_WRAP, PKCS#11 3.2 sections 6.3.21 to 6.3.23)
+//! built on top of that derivation.
 
 use std::borrow::Cow;
 
 #[cfg(feature = "aes")]
-use crate::attribute::Attribute;
+use crate::aes::{aes_kwp_unwrap, aes_kwp_wrap};
 #[cfg(feature = "aes")]
 use crate::ec::{ec_point_size, get_ec_point_from_obj, get_oid_from_obj};
 use crate::error::{Error, Result};
 use crate::mechanism::{Derive, MechOperation, Mechanisms};
 use crate::misc::{bytes_to_vec, common_derive_key_object, SecVec};
 use crate::object::{Object, ObjectFactories};
-#[cfg(feature = "aes")]
-use crate::ossl::aes::AesOperation;
 #[cfg(feature = "aes")]
 use crate::ossl::common::get_evp_pkey_type_from_obj;
 use crate::ossl::common::{osslctx, privkey_from_object};
@@ -367,13 +365,12 @@ fn parse_wrap_params(mech: &CK_MECHANISM) -> Result<WrapParams> {
 }
 
 /// Returns the key types a wrap mechanism accepts for the wrapping
-/// (public) or unwrapping (private) key, per PKCS#11 3.2 tables 82,
-/// 84 and 86. The deprecated CKM_ECDH_AES_KEY_WRAP accepts both EC
-/// and Montgomery keys; its replacements accept one each.
+/// (public) or unwrapping (private) key, per PKCS#11 3.2 tables 84
+/// and 86. The deprecated CKM_ECDH_AES_KEY_WRAP is not implemented,
+/// so each mechanism accepts exactly one key type.
 #[cfg(feature = "aes")]
 fn wrap_key_types(mech: CK_MECHANISM_TYPE) -> Result<&'static [CK_KEY_TYPE]> {
     Ok(match mech {
-        CKM_ECDH_AES_KEY_WRAP => &[CKK_EC, CKK_EC_MONTGOMERY],
         CKM_ECDH_COF_AES_KEY_WRAP => &[CKK_EC],
         CKM_ECDH_X_AES_KEY_WRAP => &[CKK_EC_MONTGOMERY],
         _ => return Err(CKR_MECHANISM_INVALID)?,
@@ -406,28 +403,6 @@ fn check_wrap_key(
     }
 }
 
-/// Builds the temporary AES key object used for the
-/// CKM_AES_KEY_WRAP_KWP step, so the existing AES wrap code (and its
-/// error mapping) is reused unchanged. The object never leaves this
-/// module and its value is zeroized on drop via SecVec.
-#[cfg(feature = "aes")]
-fn temp_aes_key(aes_key: SecVec) -> Object {
-    let mut obj = Object::new(CKO_SECRET_KEY);
-    obj.set_zeroize();
-    let _ = obj.set_attr(Attribute::from_ulong(CKA_KEY_TYPE, CKK_AES));
-    let _ = obj.set_attr(Attribute::from_sec_bytes(CKA_VALUE, aes_key));
-    obj
-}
-
-#[cfg(feature = "aes")]
-fn kwp_mechanism() -> CK_MECHANISM {
-    CK_MECHANISM {
-        mechanism: CKM_AES_KEY_WRAP_KWP,
-        pParameter: std::ptr::null_mut(),
-        ulParameterLen: 0,
-    }
-}
-
 /// Wraps `keydata` (already exported by the target key factory, for a
 /// private key its PKCS#8 PrivateKeyInfo) with the ECDH AES key wrap
 /// mechanism in `mech`, using the EC/Montgomery public `wrapping_key`.
@@ -439,8 +414,7 @@ fn kwp_mechanism() -> CK_MECHANISM {
 /// key material followed by the CKM_AES_KEY_WRAP_KWP wrapped key.
 /// The transport material is the DER-encoded OCTET STRING of the
 /// ECPoint for CKK_EC keys (PKCS#11 3.2 6.3.21) and the raw RFC 7748
-/// public value for CKK_EC_MONTGOMERY keys (6.3.22); the deprecated
-/// CKM_ECDH_AES_KEY_WRAP uses the same encodings, which match the
+/// public value for CKK_EC_MONTGOMERY keys (6.3.22). These match the
 /// CKA_EC_POINT encoding of the respective key type.
 ///
 /// An empty `output` queries the required length; a too small one
@@ -496,12 +470,13 @@ pub fn ecdh_aes_wrap(
         CKR_MECHANISM_PARAM_INVALID,
     )?;
 
-    let temp_key = temp_aes_key(aes_key);
-    /* KWP output is the plaintext padded to a multiple of 8 bytes
-     * plus one 8 byte semiblock, and at least one AES block */
+    /* The KWP step goes through the internal interface exposed by
+     * the AES module, so this code does not assume how AES is
+     * implemented. KWP output is the plaintext padded to a multiple
+     * of 8 bytes plus one 8 byte semiblock, and at least one AES
+     * block */
     let mut wrapped = vec![0u8; keydata.len() + 16];
-    let wrapped_len =
-        AesOperation::wrap(&kwp_mechanism(), &temp_key, keydata, &mut wrapped)?;
+    let wrapped_len = aes_kwp_wrap(aes_key, keydata, &mut wrapped)?;
 
     let needed = material.len() + wrapped_len;
     if output.is_empty() {
@@ -522,10 +497,7 @@ pub fn ecdh_aes_wrap(
 /// The transport public key material is split off the front of the
 /// blob: for CKK_EC keys it is a DER-encoded OCTET STRING, so its
 /// length comes from the encoding; for CKK_EC_MONTGOMERY keys it is
-/// the raw public value, whose length is fixed by the curve. The
-/// deprecated CKM_ECDH_AES_KEY_WRAP additionally accepts a raw
-/// (non-DER) ECPoint for CKK_EC keys, as produced by tokens that
-/// predate the explicit encoding in PKCS#11 3.2 6.3.21.
+/// the raw public value, whose length is fixed by the curve.
 ///
 /// A blob that is too short is CKR_WRAPPED_KEY_LEN_RANGE; a transport
 /// point that is not a valid public key for the curve, or a KWP
@@ -571,15 +543,6 @@ pub fn ecdh_aes_unwrap(
         };
         match der {
             Some(split) => split,
-            /* A raw ECPoint starts with 0x04, like a DER OCTET STRING
-             * tag, so it can only be told apart by the point and
-             * wrapped lengths not fitting the DER reading above */
-            None if mech.mechanism == CKM_ECDH_AES_KEY_WRAP
-                && data.len() > point_len
-                && kwp_len_ok(data.len() - point_len) =>
-            {
-                (data[..point_len].to_vec(), &data[point_len..])
-            }
             /* A well formed transport point followed by a too
              * short wrapped part is a length error */
             None if der_point_ok || data.len() <= point_len => {
@@ -617,6 +580,5 @@ pub fn ecdh_aes_unwrap(
         }
     })?;
 
-    let temp_key = temp_aes_key(aes_key);
-    AesOperation::unwrap(&kwp_mechanism(), &temp_key, wrapped)
+    aes_kwp_unwrap(aes_key, wrapped)
 }
