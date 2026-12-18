@@ -5,7 +5,7 @@
 //! that fulfills the `StorageRaw` trait using a single SQLite database file
 //! for persistence.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::attribute::{AttrType, Attribute};
 use crate::error::{Error, Result};
@@ -20,7 +20,8 @@ use crate::storage::{Storage, StorageDBInfo, StorageTokenInfo};
 use itertools::Itertools;
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{
-    params, params_from_iter, Connection, Rows, Statement, Transaction,
+    params, params_from_iter, Connection, ErrorCode, Rows, Statement,
+    Transaction,
 };
 
 /// Helper to wrap general errors from this module.
@@ -44,18 +45,70 @@ const CREATE_META_TABLE: &str =
 const OBJECTS_TABLE: &str = "objects";
 const DROP_OBJ_TABLE: &str = "DROP TABLE objects";
 const CREATE_OBJ_TABLE: &str = "CREATE TABLE objects (id int NOT NULL, attr int NOT NULL, val blob, UNIQUE (id, attr))";
-const CREATE_OBJ_INDEX: &str =
-    "CREATE INDEX objects_attr_val_idx ON objects(attr, val)";
+/// String and byte attributes covered by the partial index on
+/// `objects (attr, val)`, in addition to all bool and ulong attributes
+/// (see `INDEX_TERM`).
+///
+/// These are attributes commonly used in searches. Other attributes, in
+/// particular large values like certificates and key material, are left
+/// out to keep the index small.
+const INDEXED_ATTRS: [CK_ATTRIBUTE_TYPE; 5] =
+    [CKA_LABEL, CKA_UNIQUE_ID, CKA_ISSUER, CKA_SUBJECT, CKA_ID];
+
+/// The WHERE term of the partial index on `objects (attr, val)`.
+///
+/// Bool and ulong values are the only values `store_object()` stores as
+/// SQLite integers, and the `val` column keeps the type of each value as
+/// stored. So `typeof(val) = 'integer'` selects every bool and ulong
+/// attribute, including ones added in future PKCS#11 versions, without
+/// listing them. If another type is ever stored as an integer, it will be
+/// indexed too. Other attributes are indexed only if listed in
+/// `INDEXED_ATTRS`.
+///
+/// SQLite uses a partial index only when the query contains the same term
+/// as the index's WHERE clause, so the index and the queries that should
+/// use it are all built from this string.
+static INDEX_TERM: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "(typeof(val) = 'integer' OR attr IN ({}))",
+        INDEXED_ATTRS.iter().join(", ")
+    )
+});
+
+/// Whether searches by this attribute can use the index. Must agree with
+/// `INDEX_TERM`.
+fn is_indexed(attr: CK_ATTRIBUTE_TYPE, atype: AttrType) -> bool {
+    match atype {
+        AttrType::BoolType | AttrType::NumType => true,
+        _ => INDEXED_ATTRS.contains(&attr),
+    }
+}
+
+const INDEX_NAME: &str = "objects_attr_val_idx";
+static CREATE_OBJ_INDEX: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "CREATE INDEX IF NOT EXISTS {} ON objects(attr, val) WHERE {}",
+        INDEX_NAME, *INDEX_TERM
+    )
+});
 
 /* search by filter constants */
 const SEARCH_ALL: &str = "SELECT * FROM objects";
 const SEARCH_NEST: &str = " WHERE id IN ( ";
 const SEARCH_OBJ_ID: &str = "SELECT id FROM objects WHERE attr = ? AND val = ?";
+/// Same as `SEARCH_OBJ_ID`, but can use the index. Only valid for
+/// attributes accepted by `is_indexed()`: for any other attribute it
+/// matches nothing.
+static SEARCH_OBJ_ID_INDEXED: LazyLock<String> =
+    LazyLock::new(|| format!("{} AND {}", SEARCH_OBJ_ID, *INDEX_TERM));
 const SEARCH_CONCAT: &str = " INTERSECT ";
 const SEARCH_CLOSE: &str = " )";
 const SEARCH_ORDER: &str = " ORDER by id";
 
-const SEARCH_BY_SINGLE_ATTR: &str = "SELECT * FROM objects WHERE id IN (SELECT id FROM objects WHERE attr = ? AND val = ?)";
+/// Only valid for attributes accepted by `is_indexed()`.
+static SEARCH_BY_SINGLE_ATTR: LazyLock<String> = LazyLock::new(|| {
+    format!("{} WHERE id IN ({})", SEARCH_ALL, *SEARCH_OBJ_ID_INDEXED)
+});
 const UPDATE_ATTR: &str = "INSERT OR REPLACE INTO objects VALUES (?, ?, ?)";
 const DELETE_OBJ: &str = "DELETE FROM objects WHERE id = ?";
 const MAX_ID: &str = "SELECT IFNULL(MAX(id), 0) FROM objects";
@@ -339,7 +392,8 @@ impl SqliteStorage {
     /// Returns the numeric ID of the deleted object, or 0 if the object was
     /// not found.
     fn delete_object(tx: &mut Transaction, uid: &String) -> Result<i32> {
-        let mut stmt = tx.prepare(SEARCH_OBJ_ID).map_err(bad_storage)?;
+        let mut stmt =
+            tx.prepare(&SEARCH_OBJ_ID_INDEXED).map_err(bad_storage)?;
         let objid = match stmt
             .query_row(params![CKA_UNIQUE_ID as u32, uid], |row| row.get(0))
         {
@@ -426,7 +480,7 @@ impl StorageRaw for SqliteStorage {
         let _ = tx.execute(DROP_OBJ_TABLE, params![]);
         tx.execute(CREATE_OBJ_TABLE, params![])
             .map_err(bad_storage)?;
-        tx.execute(CREATE_OBJ_INDEX, params![])
+        tx.execute(&CREATE_OBJ_INDEX, params![])
             .map_err(bad_storage)?;
         tx.commit().map_err(bad_storage)
     }
@@ -438,7 +492,18 @@ impl StorageRaw for SqliteStorage {
         };
         /* Ensure secure delete is always set on the db */
         let conn = self.conn.lock()?;
-        set_secure_delete(&conn)
+        set_secure_delete(&conn)?;
+        /* Databases created before the index was added do not have it.
+         * The index only speeds up searches, so a read-only database is
+         * used without it. */
+        if check_table(&conn, "", OBJECTS_TABLE).is_ok() {
+            if let Err(e) = conn.execute(&CREATE_OBJ_INDEX, params![]) {
+                if e.sqlite_error_code() != Some(ErrorCode::ReadOnly) {
+                    return Err(e)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn flush(&mut self) -> Result<()> {
@@ -453,7 +518,7 @@ impl StorageRaw for SqliteStorage {
         let conn = self.conn.lock()?;
         let mut stmt: Statement;
         let rows = if attrs.len() == 0 {
-            stmt = conn.prepare(SEARCH_BY_SINGLE_ATTR).map_err(bad_code)?;
+            stmt = conn.prepare(&SEARCH_BY_SINGLE_ATTR).map_err(bad_code)?;
             stmt.query(params![CKA_UNIQUE_ID as u32, uid])
                 .map_err(bad_code)?
         } else {
@@ -467,7 +532,7 @@ impl StorageRaw for SqliteStorage {
             let formatter = attrs
                 .iter()
                 .format_with(" OR ", |_, f| f(&format!("attr = ?")));
-            let sql = format!("{} AND ({})", SEARCH_BY_SINGLE_ATTR, formatter);
+            let sql = format!("{} AND ({})", *SEARCH_BY_SINGLE_ATTR, formatter);
             stmt = conn.prepare(&sql).map_err(bad_code)?;
             stmt.query(rusqlite::params_from_iter(params))
                 .map_err(bad_code)?
@@ -492,10 +557,17 @@ impl StorageRaw for SqliteStorage {
             } else {
                 search_query.push_str(SEARCH_CONCAT);
             }
-            search_query.push_str(SEARCH_OBJ_ID);
+            let atype = AttrType::attr_id_to_attrtype(a.type_)?;
+            /* The indexed form must not be used for other attributes,
+             * it would match nothing */
+            if is_indexed(a.type_, atype) {
+                search_query.push_str(&SEARCH_OBJ_ID_INDEXED);
+            } else {
+                search_query.push_str(SEARCH_OBJ_ID);
+            }
             /* add parameters */
             search_params.push(Value::from(u32::try_from(a.type_)?));
-            search_params.push(match AttrType::attr_id_to_attrtype(a.type_)? {
+            search_params.push(match atype {
                 AttrType::BoolType => Value::from(a.to_bool()?),
                 AttrType::NumType => Self::num_to_val(a.to_ulong()?)?,
                 AttrType::StringType => Value::from(a.to_string()?),
@@ -746,3 +818,129 @@ impl StorageDBInfo for SqliteDBInfo {
 
 /// Static instance of the SQLite storage backend information provider.
 pub static DBINFO: SqliteDBInfo = SqliteDBInfo { db_type: "sqlite" };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::attribute::CkAttrs;
+
+    const TESTDIR: &str = "test/kryoptic";
+
+    fn storage(filename: &str) -> SqliteStorage {
+        SqliteStorage {
+            filename: filename.to_string(),
+            conn: Arc::new(Mutex::from(Connection::open_in_memory().unwrap())),
+        }
+    }
+
+    fn has_index(db: &SqliteStorage) -> bool {
+        let conn = db.conn.lock().unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
+                params![INDEX_NAME],
+                |row| row.get(0),
+            )
+            .unwrap();
+        count == 1
+    }
+
+    fn new_object(uid: &str) -> Object {
+        let mut obj = Object::new(CKO_DATA);
+        obj.set_attr(Attribute::from_string(CKA_UNIQUE_ID, uid.to_string()))
+            .unwrap();
+        obj.set_attr(Attribute::from_bool(CKA_TOKEN, true)).unwrap();
+        obj.set_attr(Attribute::from_string(CKA_LABEL, String::from("label")))
+            .unwrap();
+        obj.set_attr(Attribute::from_bytes(CKA_VALUE, b"value".to_vec()))
+            .unwrap();
+        obj
+    }
+
+    /* Searches by indexed attributes (a bool, a ulong and a string), by an
+     * attribute that is not indexed (CKA_VALUE) and by both kinds, then
+     * fetches by UID */
+    fn check_lookups(db: &SqliteStorage) {
+        let token = [CK_TRUE];
+        let class = CKO_DATA.to_ne_bytes();
+        for attrs in [
+            &[(CKA_TOKEN, &token[..])][..],
+            &[(CKA_CLASS, &class[..])][..],
+            &[(CKA_LABEL, &b"label"[..])][..],
+            &[(CKA_VALUE, &b"value"[..])][..],
+            &[(CKA_LABEL, &b"label"[..]), (CKA_VALUE, &b"value"[..])][..],
+        ] {
+            let mut template = CkAttrs::with_capacity(attrs.len());
+            for (typ, val) in attrs {
+                template.add_owned_slice(*typ, val).unwrap();
+            }
+            assert_eq!(db.search(template.as_slice()).unwrap().len(), 1);
+        }
+        db.fetch_by_uid(&String::from("1"), &[]).unwrap();
+    }
+
+    #[test]
+    fn test_sqlite_readonly_db_without_index() {
+        std::fs::create_dir_all(TESTDIR).unwrap();
+        let path = format!("{}/sqlite_readonly_no_index.sql", TESTDIR);
+        let _ = std::fs::remove_file(&path);
+        /* Open read-only with a URI: CI may run tests as root, and root
+         * can write to a file even when its permissions say read-only */
+        let ro_path = format!("file:{}?mode=ro", path);
+
+        /* Make a database like the ones created before the index */
+        let mut db = storage(&path);
+        db.open().unwrap();
+        db.db_reset().unwrap();
+        db.store_obj(new_object("1")).unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(&format!("DROP INDEX {}", INDEX_NAME), params![])
+            .unwrap();
+        drop(db);
+
+        /* A read-only database opens and works without the index */
+        let mut db = storage(&ro_path);
+        db.open().unwrap();
+        db.is_initialized().unwrap();
+        assert!(!has_index(&db));
+        check_lookups(&db);
+        assert!(db.store_obj(new_object("2")).is_err());
+        drop(db);
+
+        /* Opening it read-write adds the index */
+        let mut db = storage(&path);
+        db.open().unwrap();
+        assert!(has_index(&db));
+        check_lookups(&db);
+        /* and lookups by indexed attributes use it */
+        for (typ, val) in [
+            (CKA_TOKEN, Value::from(true)),
+            (CKA_CLASS, Value::from(CKO_DATA as i64)),
+            (CKA_LABEL, Value::from(String::from("label"))),
+        ] {
+            let plan: String = db
+                .conn
+                .lock()
+                .unwrap()
+                .query_row(
+                    &format!("EXPLAIN QUERY PLAN {}", *SEARCH_OBJ_ID_INDEXED),
+                    params![typ as u32, val],
+                    |row| row.get(3),
+                )
+                .unwrap();
+            assert!(plan.contains(INDEX_NAME), "{}: {}", typ, plan);
+        }
+        drop(db);
+
+        /* A read-only database that already has the index still opens */
+        let mut db = storage(&ro_path);
+        db.open().unwrap();
+        assert!(has_index(&db));
+        check_lookups(&db);
+        drop(db);
+
+        std::fs::remove_file(&path).unwrap();
+    }
+}
