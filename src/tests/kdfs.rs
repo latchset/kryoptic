@@ -1256,8 +1256,10 @@ fn test_pbkdf2() {
             hex::decode("372bd05001b6ca2a4668e7f4f219204b").unwrap(),
             CKP_PKCS5_PBKD2_HMAC_SHA1,
         ),
-        /* PBKDF2 with HMAC-SHA-2 PRFs; SHA-256 vectors from RFC 7914,
-         * others generated with the same password/salt/iterations */
+        /* PBKDF2 with HMAC-SHA-2 PRFs, all generated with the same
+         * password/salt/iterations (the SHA-256 values are the
+         * well-known password/salt vectors, not RFC 7914's, which
+         * use "passwd") */
         (
             "password",
             "salt",
