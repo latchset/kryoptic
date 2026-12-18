@@ -57,6 +57,20 @@ fn test_get_mechs() {
         }
         assert_eq!(sha1_found, 0);
     }
+    #[cfg(not(feature = "no_sha1"))]
+    {
+        /* SHA-1 signature mechanisms are offered only when the linked
+         * OpenSSL supports them */
+        use ::ossl::signature::{available, SigAlg};
+        let ctx = crate::ossl::common::osslctx();
+        for (mech, alg) in [
+            (CKM_SHA1_RSA_PKCS, SigAlg::RsaSha1),
+            (CKM_SHA1_RSA_PKCS_PSS, SigAlg::RsaPssSha1),
+            (CKM_ECDSA_SHA1, SigAlg::EcdsaSha1),
+        ] {
+            assert_eq!(mechs.contains(&mech), available(ctx, alg));
+        }
+    }
     let mut info: CK_MECHANISM_INFO = Default::default();
     let ret = fn_get_mechanism_info(testtokn.get_slot(), mechs[0], &mut info);
     assert_eq!(ret, CKR_OK);

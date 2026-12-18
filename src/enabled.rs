@@ -149,4 +149,28 @@ fn register_all(
 
     #[cfg(feature = "fips")]
     fips::register(mechs, ot);
+
+    /* Do not offer SHA-1 signature mechanisms when the linked OpenSSL
+     * does not support them (e.g. built without SHA-1 signatures or a
+     * provider that does not offer them). The compile-time `no_sha1`
+     * feature already excludes them; this covers runtime detection
+     * for dynamically linked builds. */
+    #[cfg(not(feature = "no_sha1"))]
+    {
+        use ::ossl::signature::{available, SigAlg};
+
+        let ctx = crate::ossl::common::osslctx();
+        let unavailable: Vec<crate::pkcs11::CK_MECHANISM_TYPE> = [
+            (crate::pkcs11::CKM_SHA1_RSA_PKCS, SigAlg::RsaSha1),
+            (crate::pkcs11::CKM_SHA1_RSA_PKCS_PSS, SigAlg::RsaPssSha1),
+            (crate::pkcs11::CKM_ECDSA_SHA1, SigAlg::EcdsaSha1),
+        ]
+        .into_iter()
+        .filter(|(_, alg)| !available(ctx, *alg))
+        .map(|(mech, _)| mech)
+        .collect();
+        if !unavailable.is_empty() {
+            *mechs = mechs.filter_copy(|k| !unavailable.contains(k));
+        }
+    }
 }
