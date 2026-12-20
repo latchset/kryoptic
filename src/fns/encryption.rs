@@ -43,6 +43,9 @@ fn encrypt_init(
     }
 
     let mech = token.get_mechanisms().get(mechanism.mechanism)?;
+    /* The key is an owned copy and the mechanism is 'static, so the
+     * token lock is not needed while the operation imports the key. */
+    drop(token);
     if mech.info().flags & CKF_ENCRYPT == CKF_ENCRYPT {
         let operation = mech.encryption_new(&mechanism, &key)?;
         session.set_operation::<dyn Encryption>(operation);
@@ -361,6 +364,9 @@ fn decrypt_init(
         err => return Err(err)?,
     }
     let mech = token.get_mechanisms().get(mechanism.mechanism)?;
+    /* The key is an owned copy and the mechanism is 'static, so the
+     * token lock is not needed while the operation imports the key. */
+    drop(token);
     if mech.info().flags & CKF_DECRYPT == CKF_DECRYPT {
         let operation = mech.decryption_new(&mechanism, &key)?;
         session.set_operation::<dyn Decryption>(operation);
@@ -673,6 +679,9 @@ fn message_encrypt_init(
         err => return Err(err)?,
     }
     let mech = token.get_mechanisms().get(mechanism.mechanism)?;
+    /* The key is an owned copy and the mechanism is 'static, so the
+     * token lock is not needed while the operation imports the key. */
+    drop(token);
     if mech.info().flags & CKF_MESSAGE_ENCRYPT != 0 {
         let operation = mech.msg_encryption_op(&mechanism, &key)?;
         session.set_operation::<dyn MsgEncryption>(operation);
@@ -870,6 +879,7 @@ fn encrypt_message_begin(
     let token = rstate.get_token_from_slot_mut(slot_id)?;
     let mechanism = operation.mechanism()?;
     let mech = token.get_mechanisms().get(mechanism)?;
+    drop(token);
     if mech.info().flags & CKF_MULTI_MESSAGE == 0 {
         return Err(CKR_MECHANISM_INVALID)?;
     }
@@ -1080,6 +1090,9 @@ fn message_decrypt_init(
         err => return Err(err)?,
     }
     let mech = token.get_mechanisms().get(mechanism.mechanism)?;
+    /* The key is an owned copy and the mechanism is 'static, so the
+     * token lock is not needed while the operation imports the key. */
+    drop(token);
     if mech.info().flags & CKF_MESSAGE_DECRYPT != 0 {
         let operation = mech.msg_decryption_op(&mechanism, &key)?;
         session.set_operation::<dyn MsgDecryption>(operation);
@@ -1275,6 +1288,7 @@ fn decrypt_message_begin(
     let token = rstate.get_token_from_slot_mut(slot_id)?;
     let mechanism = operation.mechanism()?;
     let mech = token.get_mechanisms().get(mechanism)?;
+    drop(token);
     if mech.info().flags & CKF_MULTI_MESSAGE == 0 {
         return Err(CKR_MECHANISM_INVALID)?;
     }

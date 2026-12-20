@@ -41,6 +41,9 @@ fn sign_init(
         err => return Err(err)?,
     }
     let mech = token.get_mechanisms().get(mechanism.mechanism)?;
+    /* The key is an owned copy and the mechanism is 'static, so the
+     * token lock is not needed while the operation imports the key. */
+    drop(token);
     if mech.info().flags & CKF_SIGN == CKF_SIGN {
         let operation = mech.sign_new(&mechanism, &key)?;
         session.set_operation::<dyn Sign>(operation);
@@ -367,6 +370,9 @@ fn verify_init(
         err => return Err(err)?,
     }
     let mech = token.get_mechanisms().get(mechanism.mechanism)?;
+    /* The key is an owned copy and the mechanism is 'static, so the
+     * token lock is not needed while the operation imports the key. */
+    drop(token);
     if mech.info().flags & CKF_VERIFY == CKF_VERIFY {
         let operation = mech.verify_new(&mechanism, &key)?;
         session.set_operation::<dyn Verify>(operation);
@@ -800,6 +806,9 @@ fn verify_signature_init(
         err => return Err(err)?,
     }
     let mech = token.get_mechanisms().get(mechanism.mechanism)?;
+    /* The key is an owned copy and the mechanism is 'static, so the
+     * token lock is not needed while the operation imports the key. */
+    drop(token);
     if mech.info().flags & CKF_VERIFY != CKF_VERIFY {
         return Err(CKR_MECHANISM_INVALID)?;
     }

@@ -278,7 +278,7 @@ impl Mechanisms {
     pub(crate) fn get(
         &self,
         typ: CK_MECHANISM_TYPE,
-    ) -> Result<&Box<dyn Mechanism>> {
+    ) -> Result<&'static Box<dyn Mechanism>> {
         match self.tree.get(&typ) {
             Some(m) => Ok(m),
             None => Err(CKR_MECHANISM_INVALID)?,
