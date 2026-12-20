@@ -1256,10 +1256,14 @@ fn test_pbkdf2() {
             hex::decode("372bd05001b6ca2a4668e7f4f219204b").unwrap(),
             CKP_PKCS5_PBKD2_HMAC_SHA1,
         ),
-        /* PBKDF2 with HMAC-SHA-2 PRFs, all generated with the same
-         * password/salt/iterations (the SHA-256 values are the
-         * well-known password/salt vectors, not RFC 7914's, which
-         * use "passwd") */
+        /* PBKDF2 with HMAC-SHA-2 PRFs. These vectors are not copied
+         * from an RFC (RFC 7914's PBKDF2-HMAC-SHA-256 vectors use
+         * password "passwd", not "password"); each value below was
+         * generated with Python's hashlib.pbkdf2_hmac() using
+         * password "password", salt "salt", the iteration count in
+         * the tuple, and dklen equal to the PRF output length, e.g.
+         * hashlib.pbkdf2_hmac("sha256", b"password", b"salt", 1,
+         * dklen=32). */
         (
             "password",
             "salt",
