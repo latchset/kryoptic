@@ -864,8 +864,10 @@ fn encapsulate_key(
 
     let slot_id = session.get_slot_id();
 
-    let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-    let key = token.get_object_by_handle(pubkey_handle)?;
+    let key = {
+        let mut token = rstate.get_token_from_slot_mut(slot_id)?;
+        token.get_object_by_handle(pubkey_handle)?
+    };
     match check_allowed_mechs(&mechanism, &key) {
         CKR_OK => (),
         err => return Err(err)?,
@@ -886,9 +888,17 @@ fn encapsulate_key(
     #[cfg(feature = "fips")]
     fips::check_key_template(tmpl, rstate.get_fips_behavior(slot_id)?)?;
 
-    let factories = token.get_object_factories();
-    let factory = factories.get_obj_factory_from_key_template(tmpl)?;
-    let mech = token.get_mechanisms().get(mechanism.mechanism)?;
+    /* The key is an owned copy and the mechanism and factory are
+     * 'static, so the encapsulation itself runs without the token lock;
+     * it is re-acquired below only to insert the resulting object. */
+    let (factory, mech) = {
+        let token = rstate.get_token_from_slot_mut(slot_id)?;
+        let factory = token
+            .get_object_factories()
+            .get_obj_factory_from_key_template(tmpl)?;
+        let mech = token.get_mechanisms().get(mechanism.mechanism)?;
+        (factory, mech)
+    };
     if mech.info().flags & CKF_ENCAPSULATE != CKF_ENCAPSULATE {
         return Err(CKR_MECHANISM_INVALID)?;
     }
@@ -934,7 +944,9 @@ fn encapsulate_key(
     }
     let retlen = CK_ULONG::try_from(outlen).map_err(|_| CKR_GENERAL_ERROR)?;
 
-    let kh = token.insert_object(s_handle, obj)?;
+    let kh = rstate
+        .get_token_from_slot_mut(slot_id)?
+        .insert_object(s_handle, obj)?;
     unsafe {
         std::ptr::write_unaligned(key_handle, kh);
         std::ptr::write_unaligned(encrypted_part_len, retlen);
@@ -1012,8 +1024,10 @@ fn decapsulate_key(
 
     let slot_id = session.get_slot_id();
 
-    let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-    let key = token.get_object_by_handle(privkey_handle)?;
+    let key = {
+        let mut token = rstate.get_token_from_slot_mut(slot_id)?;
+        token.get_object_by_handle(privkey_handle)?
+    };
     match check_allowed_mechs(&mechanism, &key) {
         CKR_OK => (),
         err => return Err(err)?,
@@ -1034,9 +1048,17 @@ fn decapsulate_key(
     #[cfg(feature = "fips")]
     fips::check_key_template(tmpl, rstate.get_fips_behavior(slot_id)?)?;
 
-    let factories = token.get_object_factories();
-    let factory = factories.get_obj_factory_from_key_template(tmpl)?;
-    let mech = token.get_mechanisms().get(mechanism.mechanism)?;
+    /* The key is an owned copy and the mechanism and factory are
+     * 'static, so the decapsulation itself runs without the token lock;
+     * it is re-acquired below only to insert the resulting object. */
+    let (factory, mech) = {
+        let token = rstate.get_token_from_slot_mut(slot_id)?;
+        let factory = token
+            .get_object_factories()
+            .get_obj_factory_from_key_template(tmpl)?;
+        let mech = token.get_mechanisms().get(mechanism.mechanism)?;
+        (factory, mech)
+    };
     if mech.info().flags & CKF_DECAPSULATE != CKF_DECAPSULATE {
         return Err(CKR_MECHANISM_INVALID)?;
     }
@@ -1062,7 +1084,9 @@ fn decapsulate_key(
         ));
     }
 
-    let kh = token.insert_object(s_handle, obj)?;
+    let kh = rstate
+        .get_token_from_slot_mut(slot_id)?
+        .insert_object(s_handle, obj)?;
     unsafe {
         std::ptr::write_unaligned(key_handle, kh);
     }

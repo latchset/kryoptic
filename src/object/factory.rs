@@ -829,7 +829,7 @@ impl ObjectFactories {
     pub(crate) fn get_factory(
         &self,
         otype: ObjectType,
-    ) -> Result<&Box<dyn ObjectFactory>> {
+    ) -> Result<&'static Box<dyn ObjectFactory>> {
         match self.factories.get(&otype) {
             Some(b) => Ok(b),
             None => Err(CKR_ATTRIBUTE_VALUE_INVALID)?,
@@ -1177,7 +1177,7 @@ impl ObjectFactories {
     pub(crate) fn get_obj_factory_from_key_template(
         &self,
         template: &[CK_ATTRIBUTE],
-    ) -> Result<&Box<dyn ObjectFactory>> {
+    ) -> Result<&'static Box<dyn ObjectFactory>> {
         let class = match template.iter().position(|x| x.type_ == CKA_CLASS) {
             Some(idx) => template[idx].to_ulong()?,
             None => return Err(CKR_TEMPLATE_INCONSISTENT)?,

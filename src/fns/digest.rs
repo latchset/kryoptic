@@ -215,8 +215,10 @@ fn digest_key(
     let mut session = rstate.get_session_mut(s_handle)?;
     let slot_id = session.get_slot_id();
     let mut operation = session.get_operation::<dyn Digest>()?;
-    let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-    let key = token.get_object_by_handle(key_handle)?;
+    let key = {
+        let mut token = rstate.get_token_from_slot_mut(slot_id)?;
+        token.get_object_by_handle(key_handle)?
+    };
     if key.get_attr_as_ulong(CKA_CLASS)? != CKO_SECRET_KEY {
         return Err(CKR_KEY_HANDLE_INVALID)?;
     }
