@@ -3,7 +3,6 @@ name = "rustls-ossl"
 version = "0.0.2"
 description = "A Rustls crypto provider that uses ossl bindings"
 edition.workspace = true
-homepage.workspace = true
 repository.workspace = true
 license.workspace = true
 
