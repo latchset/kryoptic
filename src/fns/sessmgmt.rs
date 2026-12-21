@@ -15,7 +15,7 @@ use crate::mechanism::{
 use crate::misc::{bytes_to_slice, bytes_to_slice_mut};
 use crate::object::Object;
 use crate::pkcs11::*;
-use crate::STATE;
+use crate::{State, STATE};
 
 #[inline(always)]
 fn open_session(
@@ -29,17 +29,19 @@ fn open_session(
         return Err(CKR_ARGUMENTS_BAD)?;
     }
     let mut wstate = STATE.wlock()?;
-    let token = wstate.get_token_from_slot(slot_id)?;
-    let mut user_type = CK_UNAVAILABLE_INFORMATION;
-    if token.is_logged_in(CKU_SO) {
-        if flags & CKF_RW_SESSION == 0 {
-            return Err(CKR_SESSION_READ_WRITE_SO_EXISTS)?;
+    let user_type = {
+        let token = wstate.get_token_from_slot(slot_id)?;
+        if token.is_logged_in(CKU_SO) {
+            if flags & CKF_RW_SESSION == 0 {
+                return Err(CKR_SESSION_READ_WRITE_SO_EXISTS)?;
+            }
+            CKU_SO
+        } else if token.is_logged_in(CKU_USER) {
+            CKU_USER
+        } else {
+            CK_UNAVAILABLE_INFORMATION
         }
-        user_type = CKU_SO;
-    } else if token.is_logged_in(CKU_USER) {
-        user_type = CKU_USER;
-    }
-    drop(token);
+    };
     let handle = wstate.new_session(slot_id, user_type, flags)?;
     unsafe {
         std::ptr::write_unaligned(ph_session as *mut _, handle);
@@ -74,12 +76,21 @@ pub extern "C" fn fn_open_session(
     rv
 }
 
+// in a separate function so token lock is not held once the function is done.
+#[inline(always)]
+fn drop_session_objects(
+    wstate: &mut State,
+    s_handle: CK_SESSION_HANDLE,
+) -> Result<()> {
+    let mut token = wstate.get_token_from_session_mut(s_handle)?;
+    token.drop_session_objects(s_handle);
+    Ok(())
+}
+
 #[inline(always)]
 fn close_session(s_handle: CK_SESSION_HANDLE) -> Result<()> {
     let mut wstate = STATE.wlock()?;
-    let mut token = wstate.get_token_from_session_mut(s_handle)?;
-    token.drop_session_objects(s_handle);
-    drop(token);
+    drop_session_objects(&mut wstate, s_handle)?;
     wstate.drop_session(s_handle)?;
     Ok(())
 }

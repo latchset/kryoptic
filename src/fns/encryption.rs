@@ -6,8 +6,8 @@
 //! This module contains the implementation of the Encryption and Decryption functions
 //! as defined in the PKCS#11 specification.
 
-use crate::check_allowed_mechs;
 use crate::error::Result;
+use crate::get_key_and_mech;
 use crate::log_debug;
 use crate::mechanism::{Decryption, Encryption, MsgDecryption, MsgEncryption};
 use crate::misc::{bytes_to_slice, bytes_to_slice_mut, parse_len};
@@ -33,19 +33,12 @@ fn encrypt_init(
     session.check_no_op::<dyn Encryption>()?;
 
     let mechanism = CK_MECHANISM::from_ptr(mechptr);
-    let slot_id = session.get_slot_id();
-    let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-    let key = token.get_object_by_handle(key_handle)?;
-
-    match check_allowed_mechs(&mechanism, &key) {
-        CKR_OK => (),
-        err => return Err(err)?,
-    }
-
-    let mech = token.get_mechanisms().get(mechanism.mechanism)?;
-    /* The key is an owned copy and the mechanism is 'static, so the
-     * token lock is not needed while the operation imports the key. */
-    drop(token);
+    let (key, mech) = get_key_and_mech(
+        &rstate,
+        session.get_slot_id(),
+        &mechanism,
+        key_handle,
+    )?;
     if mech.info().flags & CKF_ENCRYPT == CKF_ENCRYPT {
         let operation = mech.encryption_new(&mechanism, &key)?;
         session.set_operation::<dyn Encryption>(operation);
@@ -355,18 +348,14 @@ fn decrypt_init(
         return Ok(());
     }
     session.check_no_op::<dyn Decryption>()?;
+
     let mechanism = CK_MECHANISM::from_ptr(mechptr);
-    let slot_id = session.get_slot_id();
-    let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-    let key = token.get_object_by_handle(key_handle)?;
-    match check_allowed_mechs(&mechanism, &key) {
-        CKR_OK => (),
-        err => return Err(err)?,
-    }
-    let mech = token.get_mechanisms().get(mechanism.mechanism)?;
-    /* The key is an owned copy and the mechanism is 'static, so the
-     * token lock is not needed while the operation imports the key. */
-    drop(token);
+    let (key, mech) = get_key_and_mech(
+        &rstate,
+        session.get_slot_id(),
+        &mechanism,
+        key_handle,
+    )?;
     if mech.info().flags & CKF_DECRYPT == CKF_DECRYPT {
         let operation = mech.decryption_new(&mechanism, &key)?;
         session.set_operation::<dyn Decryption>(operation);
@@ -670,18 +659,14 @@ fn message_encrypt_init(
         return Ok(());
     }
     session.check_no_op::<dyn MsgEncryption>()?;
+
     let mechanism = CK_MECHANISM::from_ptr(mechptr);
-    let slot_id = session.get_slot_id();
-    let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-    let key = token.get_object_by_handle(key_handle)?;
-    match check_allowed_mechs(&mechanism, &key) {
-        CKR_OK => {}
-        err => return Err(err)?,
-    }
-    let mech = token.get_mechanisms().get(mechanism.mechanism)?;
-    /* The key is an owned copy and the mechanism is 'static, so the
-     * token lock is not needed while the operation imports the key. */
-    drop(token);
+    let (key, mech) = get_key_and_mech(
+        &rstate,
+        session.get_slot_id(),
+        &mechanism,
+        key_handle,
+    )?;
     if mech.info().flags & CKF_MESSAGE_ENCRYPT != 0 {
         let operation = mech.msg_encryption_op(&mechanism, &key)?;
         session.set_operation::<dyn MsgEncryption>(operation);
@@ -876,10 +861,11 @@ fn encrypt_message_begin(
     let alen =
         usize::try_from(associated_data_len).map_err(|_| CKR_ARGUMENTS_BAD)?;
 
-    let token = rstate.get_token_from_slot_mut(slot_id)?;
-    let mechanism = operation.mechanism()?;
-    let mech = token.get_mechanisms().get(mechanism)?;
-    drop(token);
+    let mech = {
+        let token = rstate.get_token_from_slot_mut(slot_id)?;
+        let mechanism = operation.mechanism()?;
+        token.get_mechanisms().get(mechanism)?
+    };
     if mech.info().flags & CKF_MULTI_MESSAGE == 0 {
         return Err(CKR_MECHANISM_INVALID)?;
     }
@@ -1080,19 +1066,14 @@ fn message_decrypt_init(
         return Ok(());
     }
     session.check_no_op::<dyn MsgDecryption>()?;
-    let mechanism = CK_MECHANISM::from_ptr(mechptr);
-    let slot_id = session.get_slot_id();
-    let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-    let key = token.get_object_by_handle(key_handle)?;
-    match check_allowed_mechs(&mechanism, &key) {
-        CKR_OK => (),
 
-        err => return Err(err)?,
-    }
-    let mech = token.get_mechanisms().get(mechanism.mechanism)?;
-    /* The key is an owned copy and the mechanism is 'static, so the
-     * token lock is not needed while the operation imports the key. */
-    drop(token);
+    let mechanism = CK_MECHANISM::from_ptr(mechptr);
+    let (key, mech) = get_key_and_mech(
+        &rstate,
+        session.get_slot_id(),
+        &mechanism,
+        key_handle,
+    )?;
     if mech.info().flags & CKF_MESSAGE_DECRYPT != 0 {
         let operation = mech.msg_decryption_op(&mechanism, &key)?;
         session.set_operation::<dyn MsgDecryption>(operation);
@@ -1285,10 +1266,11 @@ fn decrypt_message_begin(
     let alen =
         usize::try_from(associated_data_len).map_err(|_| CKR_ARGUMENTS_BAD)?;
 
-    let token = rstate.get_token_from_slot_mut(slot_id)?;
-    let mechanism = operation.mechanism()?;
-    let mech = token.get_mechanisms().get(mechanism)?;
-    drop(token);
+    let mech = {
+        let token = rstate.get_token_from_slot_mut(slot_id)?;
+        let mechanism = operation.mechanism()?;
+        token.get_mechanisms().get(mechanism)?
+    };
     if mech.info().flags & CKF_MULTI_MESSAGE == 0 {
         return Err(CKR_MECHANISM_INVALID)?;
     }

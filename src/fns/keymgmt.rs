@@ -7,7 +7,6 @@
 //! as defined in the PKCS#11 specification.
 
 use crate::attribute::{merge_template_attribute, CkAttrs};
-use crate::check_allowed_mechs;
 use crate::error::Result;
 use crate::log_debug;
 use crate::misc::{
@@ -16,6 +15,7 @@ use crate::misc::{
 use crate::object;
 use crate::pkcs11::*;
 use crate::token::Token;
+use crate::{check_allowed_mechs, get_key_and_mech};
 use crate::{fail_if_cka_token_true, report_reqsize, STATE};
 
 #[cfg(feature = "fips")]
@@ -854,7 +854,6 @@ fn encapsulate_key(
     let rstate = STATE.rlock()?;
     let session = rstate.get_session(s_handle)?;
 
-    let mechanism = CK_MECHANISM::from_ptr(mechptr);
     let cnt =
         usize::try_from(attribute_count).map_err(|_| CKR_GENERAL_ERROR)?;
     let raw_tmpl = struct_to_slice(template as *const CK_ATTRIBUTE, cnt)?;
@@ -864,13 +863,11 @@ fn encapsulate_key(
 
     let slot_id = session.get_slot_id();
 
-    let key = {
-        let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-        token.get_object_by_handle(pubkey_handle)?
-    };
-    match check_allowed_mechs(&mechanism, &key) {
-        CKR_OK => (),
-        err => return Err(err)?,
+    let mechanism = CK_MECHANISM::from_ptr(mechptr);
+    let (key, mech) =
+        get_key_and_mech(&rstate, slot_id, &mechanism, pubkey_handle)?;
+    if mech.info().flags & CKF_ENCAPSULATE != CKF_ENCAPSULATE {
+        return Err(CKR_MECHANISM_INVALID)?;
     }
 
     let merged_attrs: CkAttrs<'_>;
@@ -888,20 +885,13 @@ fn encapsulate_key(
     #[cfg(feature = "fips")]
     fips::check_key_template(tmpl, rstate.get_fips_behavior(slot_id)?)?;
 
-    /* The key is an owned copy and the mechanism and factory are
-     * 'static, so the encapsulation itself runs without the token lock;
-     * it is re-acquired below only to insert the resulting object. */
-    let (factory, mech) = {
-        let token = rstate.get_token_from_slot_mut(slot_id)?;
-        let factory = token
-            .get_object_factories()
-            .get_obj_factory_from_key_template(tmpl)?;
-        let mech = token.get_mechanisms().get(mechanism.mechanism)?;
-        (factory, mech)
-    };
-    if mech.info().flags & CKF_ENCAPSULATE != CKF_ENCAPSULATE {
-        return Err(CKR_MECHANISM_INVALID)?;
-    }
+    // Done this way so the token lock is held only for the time needed to
+    // fetch the 'static factory and then immediately released.
+    // It is re-acquired later only to insert the resulting object.
+    let factory = rstate
+        .get_token_from_slot_mut(slot_id)?
+        .get_object_factories()
+        .get_obj_factory_from_key_template(tmpl)?;
 
     let ciphertext_len = mech.encapsulate_ciphertext_len(&key)?;
     let ctext_len =
@@ -1013,7 +1003,6 @@ fn decapsulate_key(
     let rstate = STATE.rlock()?;
     let session = rstate.get_session(s_handle)?;
 
-    let mechanism = CK_MECHANISM::from_ptr(mechptr);
     let cnt =
         usize::try_from(attribute_count).map_err(|_| CKR_GENERAL_ERROR)?;
     let raw_tmpl = struct_to_slice(template as *const CK_ATTRIBUTE, cnt)?;
@@ -1024,13 +1013,11 @@ fn decapsulate_key(
 
     let slot_id = session.get_slot_id();
 
-    let key = {
-        let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-        token.get_object_by_handle(privkey_handle)?
-    };
-    match check_allowed_mechs(&mechanism, &key) {
-        CKR_OK => (),
-        err => return Err(err)?,
+    let mechanism = CK_MECHANISM::from_ptr(mechptr);
+    let (key, mech) =
+        get_key_and_mech(&rstate, slot_id, &mechanism, privkey_handle)?;
+    if mech.info().flags & CKF_DECAPSULATE != CKF_DECAPSULATE {
+        return Err(CKR_MECHANISM_INVALID)?;
     }
 
     let merged_attrs: CkAttrs<'_>;
@@ -1048,20 +1035,13 @@ fn decapsulate_key(
     #[cfg(feature = "fips")]
     fips::check_key_template(tmpl, rstate.get_fips_behavior(slot_id)?)?;
 
-    /* The key is an owned copy and the mechanism and factory are
-     * 'static, so the decapsulation itself runs without the token lock;
-     * it is re-acquired below only to insert the resulting object. */
-    let (factory, mech) = {
-        let token = rstate.get_token_from_slot_mut(slot_id)?;
-        let factory = token
-            .get_object_factories()
-            .get_obj_factory_from_key_template(tmpl)?;
-        let mech = token.get_mechanisms().get(mechanism.mechanism)?;
-        (factory, mech)
-    };
-    if mech.info().flags & CKF_DECAPSULATE != CKF_DECAPSULATE {
-        return Err(CKR_MECHANISM_INVALID)?;
-    }
+    // Done this way so the token lock is held only for the time needed to
+    // fetch the 'static factory and then immediately released.
+    // It is re-acquired later only to insert the resulting object.
+    let factory = rstate
+        .get_token_from_slot_mut(slot_id)?
+        .get_object_factories()
+        .get_obj_factory_from_key_template(tmpl)?;
 
     #[allow(unused_mut)]
     let mut obj = mech.decapsulate(&mechanism, &key, factory, tmpl, encpart)?;
