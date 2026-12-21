@@ -6,17 +6,33 @@
 //! This module contains the implementation of the Signing and Verification functions
 //! as defined in the PKCS#11 specification.
 
-use crate::check_allowed_mechs;
+use crate::attribute::CkAttrs;
 use crate::error::Result;
+use crate::get_key_and_mech;
 use crate::log_debug;
 use crate::mechanism::{Sign, Verify, VerifySignature};
 use crate::misc::{bytes_to_slice, bytes_to_slice_mut};
 use crate::pkcs11::*;
 use crate::session::Session;
-use crate::STATE;
+use crate::{State, STATE};
 
 #[cfg(feature = "fips")]
 use crate::{finalize_fips_approval, init_fips_approval};
+
+// Helper function to confine lock on token to cover the smallest
+// possible amount of code and reduce the length of time it is held.
+fn update_object(
+    state: &State,
+    slot_id: CK_SLOT_ID,
+    handle: CK_OBJECT_HANDLE,
+    attrs: CkAttrs,
+) -> Result<()> {
+    let mut token = state.get_token_from_slot_mut(slot_id)?;
+    if token.set_object_attrs(handle, attrs.as_slice()).is_err() {
+        return Err(CKR_GENERAL_ERROR)?;
+    }
+    Ok(())
+}
 
 #[inline(always)]
 fn sign_init(
@@ -33,17 +49,12 @@ fn sign_init(
     session.check_no_op::<dyn Sign>()?;
 
     let mechanism = CK_MECHANISM::from_ptr(mechptr);
-    let slot_id = session.get_slot_id();
-    let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-    let key = token.get_object_by_handle(key_handle)?;
-    match check_allowed_mechs(&mechanism, &key) {
-        CKR_OK => (),
-        err => return Err(err)?,
-    }
-    let mech = token.get_mechanisms().get(mechanism.mechanism)?;
-    /* The key is an owned copy and the mechanism is 'static, so the
-     * token lock is not needed while the operation imports the key. */
-    drop(token);
+    let (key, mech) = get_key_and_mech(
+        &rstate,
+        session.get_slot_id(),
+        &mechanism,
+        key_handle,
+    )?;
     if mech.info().flags & CKF_SIGN == CKF_SIGN {
         let operation = mech.sign_new(&mechanism, &key)?;
         session.set_operation::<dyn Sign>(operation);
@@ -125,11 +136,9 @@ fn sign(
 
     operation.sign(data, signature)?;
 
+    // if needed updates the object on the token, before returning a result
     if let Some((handle, attrs)) = operation.updates_object() {
-        let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-        if token.set_object_attrs(handle, attrs.as_slice()).is_err() {
-            return Err(CKR_GENERAL_ERROR)?;
-        }
+        update_object(&rstate, slot_id, handle, attrs)?;
     }
 
     unsafe {
@@ -276,11 +285,9 @@ fn sign_final(
     let signature: &mut [u8] = bytes_to_slice_mut(psignature, signature_len)?;
     operation.sign_final(signature)?;
 
+    // if needed updates the object on the token, before returning a result
     if let Some((handle, attrs)) = operation.updates_object() {
-        let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-        if token.set_object_attrs(handle, attrs.as_slice()).is_err() {
-            return Err(CKR_GENERAL_ERROR)?;
-        }
+        update_object(&rstate, slot_id, handle, attrs)?;
     }
 
     unsafe {
@@ -361,18 +368,14 @@ fn verify_init(
         return Ok(());
     }
     session.check_no_op::<dyn Verify>()?;
+
     let mechanism = CK_MECHANISM::from_ptr(mechptr);
-    let slot_id = session.get_slot_id();
-    let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-    let key = token.get_object_by_handle(key_handle)?;
-    match check_allowed_mechs(&mechanism, &key) {
-        CKR_OK => (),
-        err => return Err(err)?,
-    }
-    let mech = token.get_mechanisms().get(mechanism.mechanism)?;
-    /* The key is an owned copy and the mechanism is 'static, so the
-     * token lock is not needed while the operation imports the key. */
-    drop(token);
+    let (key, mech) = get_key_and_mech(
+        &rstate,
+        session.get_slot_id(),
+        &mechanism,
+        key_handle,
+    )?;
     if mech.info().flags & CKF_VERIFY == CKF_VERIFY {
         let operation = mech.verify_new(&mechanism, &key)?;
         session.set_operation::<dyn Verify>(operation);
@@ -447,11 +450,9 @@ fn verify(
     let signature: &[u8] = bytes_to_slice(psignature, signature_len);
     operation.verify(data, signature)?;
 
+    // if needed updates the object on the token, before returning a result
     if let Some((handle, attrs)) = operation.updates_object() {
-        let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-        if token.set_object_attrs(handle, attrs.as_slice()).is_err() {
-            return Err(CKR_GENERAL_ERROR)?;
-        }
+        update_object(&rstate, slot_id, handle, attrs)?;
     }
 
     operation.done();
@@ -583,11 +584,9 @@ fn verify_final(
     let signature: &mut [u8] = bytes_to_slice_mut(psignature, signature_len)?;
     operation.verify_final(signature)?;
 
+    // if needed updates the object on the token, before returning a result
     if let Some((handle, attrs)) = operation.updates_object() {
-        let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-        if token.set_object_attrs(handle, attrs.as_slice()).is_err() {
-            return Err(CKR_GENERAL_ERROR)?;
-        }
+        update_object(&rstate, slot_id, handle, attrs)?;
     }
 
     operation.done();
@@ -796,19 +795,14 @@ fn verify_signature_init(
         return Ok(());
     }
     session.check_no_op::<dyn VerifySignature>()?;
-    let mechanism = CK_MECHANISM::from_ptr(mechptr);
-    let slot_id = session.get_slot_id();
-    let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-    let key = token.get_object_by_handle(key_handle)?;
-    match check_allowed_mechs(&mechanism, &key) {
-        CKR_OK => (),
 
-        err => return Err(err)?,
-    }
-    let mech = token.get_mechanisms().get(mechanism.mechanism)?;
-    /* The key is an owned copy and the mechanism is 'static, so the
-     * token lock is not needed while the operation imports the key. */
-    drop(token);
+    let mechanism = CK_MECHANISM::from_ptr(mechptr);
+    let (key, mech) = get_key_and_mech(
+        &rstate,
+        session.get_slot_id(),
+        &mechanism,
+        key_handle,
+    )?;
     if mech.info().flags & CKF_VERIFY != CKF_VERIFY {
         return Err(CKR_MECHANISM_INVALID)?;
     }
@@ -883,11 +877,9 @@ fn verify_signature(
     let data: &[u8] = bytes_to_slice(pdata, dlen);
     operation.verify(data)?;
 
+    // if needed updates the object on the token, before returning a result
     if let Some((handle, attrs)) = operation.updates_object() {
-        let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-        if token.set_object_attrs(handle, attrs.as_slice()).is_err() {
-            return Err(CKR_GENERAL_ERROR)?;
-        }
+        update_object(&rstate, slot_id, handle, attrs)?;
     }
 
     operation.done();
@@ -990,11 +982,9 @@ fn verify_signature_final(s_handle: CK_SESSION_HANDLE) -> Result<()> {
     }
     operation.verify_final()?;
 
+    // if needed updates the object on the token, before returning a result
     if let Some((handle, attrs)) = operation.updates_object() {
-        let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-        if token.set_object_attrs(handle, attrs.as_slice()).is_err() {
-            return Err(CKR_GENERAL_ERROR)?;
-        }
+        update_object(&rstate, slot_id, handle, attrs)?;
     }
 
     operation.done();

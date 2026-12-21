@@ -42,6 +42,8 @@ pub mod pkcs11;
 
 use config::Config;
 use error::Result;
+use mechanism::Mechanism;
+use object::Object;
 use pkcs11::*;
 use rng::RNG;
 use session::Session;
@@ -558,6 +560,27 @@ pub(crate) fn check_allowed_mechs(
         }
     }
     return CKR_MECHANISM_INVALID;
+}
+
+// Helper function to confine lock on token to cover the smallest
+// possible amount of code and reduce the length of time it is held.
+pub(crate) fn get_key_and_mech(
+    state: &State,
+    slot_id: CK_SLOT_ID,
+    mechanism: &CK_MECHANISM,
+    key_handle: CK_OBJECT_HANDLE,
+) -> Result<(Object, &'static Box<dyn Mechanism>)> {
+    let mut token = state.get_token_from_slot_mut(slot_id)?;
+    let key = token.get_object_by_handle(key_handle)?;
+
+    match check_allowed_mechs(mechanism, &key) {
+        CKR_OK => (),
+        err => return Err(err)?,
+    }
+
+    let mech = token.get_mechanisms().get(mechanism.mechanism)?;
+
+    Ok((key, mech))
 }
 
 /// Holds the version of the implemented interface to return by default
