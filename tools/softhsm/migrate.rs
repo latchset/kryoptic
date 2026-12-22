@@ -1000,7 +1000,7 @@ struct Arguments {
     pkcs11_pin: Option<String>,
 
     #[arg(short = 's', long)]
-    pkcs11_slot: Option<u64>,
+    pkcs11_slot: Option<CK_ULONG>,
 
     #[arg(short = 'q', long)]
     softhsm2_pin: String,
@@ -1030,6 +1030,10 @@ fn main() -> ExitCode {
                 return ExitCode::from(0xFF);
             }
         };
+
+    if let Some(slot) = args.pkcs11_slot {
+        pkcs11.slot = slot;
+    }
 
     /* initialize the token */
     let initargs = if let Some(ia) = args.pkcs11_initargs.as_deref() {
