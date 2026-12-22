@@ -24,7 +24,7 @@ ossl-sys = { version = "1.5.5", optional = true, path = "../ossl-sys" }
 
 [dev-dependencies]
 hex = "0.4.3"
-serial_test = "3.1.1"
+serial_test = "4"
 
 [features]
 default = ["ossl-sys"]
