@@ -224,7 +224,7 @@ impl From<std::num::TryFromIntError> for Error {
 impl From<std::convert::Infallible> for Error {
     /// Maps an infallible error to a generic error
     fn from(error: std::convert::Infallible) -> Error {
-        Error::other_error(error)
+        match error {}
     }
 }
 

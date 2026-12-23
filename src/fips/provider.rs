@@ -22,6 +22,7 @@ use ossl::bindings::*;
 use ossl::OsslContext;
 
 use libc;
+use vsprintf;
 
 /* Entropy Stuff */
 unsafe extern "C" fn fips_get_entropy(
@@ -277,6 +278,15 @@ unsafe extern "C" fn fips_set_error_debug(
     _func: *const c_char,
 ) {
 }
+
+#[allow(dead_code)]
+unsafe fn format_error(r: u32, f: *const c_char, a: *mut c_void) -> String {
+    match unsafe { vsprintf::vsprintf(f, a) } {
+        Ok(s) => format!("Openssl Error({}): {:?}", r, s),
+        Err(e) => format!("Failed to format error({}) args: [{:?}]", r, e),
+    }
+}
+
 #[allow(unused_variables)]
 unsafe extern "C" fn fips_vset_error(
     _prov: *const OSSL_CORE_HANDLE,
@@ -287,13 +297,9 @@ unsafe extern "C" fn fips_vset_error(
     #[cfg(feature = "log")]
     {
         use log::{debug, error};
-        use vsprintf::vsprintf;
 
         if !fmt.is_null() {
-            match unsafe { vsprintf(fmt, args) } {
-                Ok(s) => error!("Openssl Error({}): {:?}", reason, s),
-                Err(e) => error!("Openssl Reason: {} [{:?}]", reason, e),
-            }
+            error!("{}", format_error(reason, fmt, args));
         } else {
             debug!("Openssl Reason: {}", reason);
         }
