@@ -4,7 +4,9 @@
 //! This module provides a coherent abstraction for OpenSSL asymmetric Key
 //! management. It handles import/export and key generation
 
-use std::ffi::{c_int, c_uint, c_void, CStr};
+#[cfg(any(feature = "openssl-sys", not(ossl_v400)))]
+use std::ffi::c_void;
+use std::ffi::{c_int, c_uint, CStr};
 
 use crate::bindings::*;
 use crate::signature::{sigalg_to_evp_type, SigAlg};
@@ -2023,6 +2025,7 @@ unsafe impl Sync for EvpPkey {}
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(feature = "fips"))]
     use super::{EvpPkey, EvpPkeyType, PkeyData};
 
     /// Tests importing a key from d, p, and q, and the computation of
