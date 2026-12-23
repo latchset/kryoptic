@@ -888,7 +888,7 @@ impl ObjectFactories {
     pub(crate) fn get_object_factory(
         &self,
         obj: &Object,
-    ) -> Result<&Box<dyn ObjectFactory>> {
+    ) -> Result<&'static Box<dyn ObjectFactory>> {
         let class = obj.get_attr_as_ulong(CKA_CLASS)?;
         let type_ = match class {
             CKO_CERTIFICATE => obj.get_attr_as_ulong(CKA_CERTIFICATE_TYPE)?,

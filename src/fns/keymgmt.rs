@@ -273,19 +273,19 @@ fn wrap_key(
     };
 
     let mechanism = CK_MECHANISM::from_ptr(mechptr);
-    let slot_id = session.get_slot_id();
-    let mut token = rstate.get_token_from_slot_mut(slot_id)?;
-    let key = token.get_object_by_handle(key_handle)?;
-    let wkey = token.get_object_by_handle(wrapping_key_handle)?;
-
+    let (key, wkey, mech, factory) = {
+        let slot_id = session.get_slot_id();
+        let mut token = rstate.get_token_from_slot_mut(slot_id)?;
+        let key = token.get_object_by_handle(key_handle)?;
+        let wkey = token.get_object_by_handle(wrapping_key_handle)?;
+        let mech = token.get_mechanisms().get(mechanism.mechanism)?;
+        let factory = token.get_object_factories().get_object_factory(&key)?;
+        (key, wkey, mech, factory)
+    };
     match check_allowed_mechs(&mechanism, &wkey) {
         CKR_OK => (),
         err => return Err(err)?,
     }
-
-    let factories = token.get_object_factories();
-    let factory = factories.get_object_factory(&key)?;
-    let mech = token.get_mechanisms().get(mechanism.mechanism)?;
     if mech.info().flags & CKF_WRAP != CKF_WRAP {
         return Err(CKR_MECHANISM_INVALID)?;
     }
