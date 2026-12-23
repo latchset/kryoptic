@@ -59,7 +59,7 @@ fn kdf_type_is_x963(mech: CK_EC_KDF_TYPE) -> Result<bool> {
 #[derive(Debug)]
 pub struct ECDHOperation {
     /// The specific ECDH mechanism type (e.g., CKM_ECDH1_DERIVE).
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// The Key Derivation Function to apply (e.g., CKD_NULL, CKD_SHA256_KDF).
     kdf: CK_EC_KDF_TYPE,
     /// Peer's public key point data.
@@ -76,7 +76,7 @@ impl ECDHOperation {
     /// Parses the `CK_ECDH1_DERIVE_PARAMS` from the mechanism, validates them,
     /// and stores the necessary parameters.
     pub fn derive_new<'a>(
-        mechanism: CK_MECHANISM_TYPE,
+        mechinfo: &'static MechanismInfo,
         params: CK_ECDH1_DERIVE_PARAMS,
     ) -> Result<ECDHOperation> {
         if params.kdf == CKD_NULL {
@@ -103,7 +103,7 @@ impl ECDHOperation {
 
         Ok(ECDHOperation {
             state: OpIntState::Initialized,
-            mech: mechanism,
+            mechinfo: mechinfo,
             kdf: params.kdf,
             shared: shared,
             public: bytes_to_vec(
@@ -115,8 +115,8 @@ impl ECDHOperation {
 }
 
 impl MechOperation for ECDHOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -149,7 +149,8 @@ impl Derive for ECDHOperation {
          * mechanism is not defined for Montgomery keys. */
         let key_type = key.get_attr_as_ulong(CKA_KEY_TYPE)?;
         if key_type != CKK_EC
-            && (key_type != CKK_EC_MONTGOMERY || self.mech != CKM_ECDH1_DERIVE)
+            && (key_type != CKK_EC_MONTGOMERY
+                || self.mechinfo.mech_type != CKM_ECDH1_DERIVE)
         {
             return Err(CKR_KEY_TYPE_INCONSISTENT)?;
         }
@@ -157,7 +158,7 @@ impl Derive for ECDHOperation {
         let mut pkey = privkey_from_object(key)?;
         let mut ecdh = EcdhDerive::new(osslctx(), &mut pkey)?;
 
-        if self.mech == CKM_ECDH1_COFACTOR_DERIVE {
+        if self.mechinfo.mech_type == CKM_ECDH1_COFACTOR_DERIVE {
             ecdh.set_cofactor_mode(Some(true));
         }
 
@@ -257,7 +258,7 @@ impl Derive for ECDHOperation {
         }
 
         let (mut obj, _) = common_derive_key_object(
-            self.mech,
+            self.mechinfo.mech_type,
             key,
             template,
             objfactories,

@@ -16,89 +16,429 @@ use crate::native::hmac::HMACOperation;
 use crate::object::*;
 use crate::pkcs11::*;
 
+//Regular HMAC Mechanism Info structs
+macro_rules! hmac_mech_info {
+    ($name:ident, $mech_type:expr, $key_type:expr) => {
+        static $name: MechanismInfo = MechanismInfo {
+            mech_type: $mech_type,
+            info: CK_MECHANISM_INFO {
+                ulMinKeySize: 0,
+                ulMaxKeySize: 0,
+                flags: CKF_SIGN | CKF_VERIFY,
+            },
+            key_sizes_kind: KeySizeKind::Unused,
+            key_type: Some($key_type),
+        };
+    };
+}
+
+#[cfg(not(feature = "no_sha1"))]
+hmac_mech_info!(SHA1_HMAC_MECHINFO, CKM_SHA_1_HMAC, CKK_SHA_1_HMAC);
+#[cfg(not(feature = "no_sha1"))]
+hmac_mech_info!(
+    SHA1_HMAC_GENERAL_MECHINFO,
+    CKM_SHA_1_HMAC_GENERAL,
+    CKK_SHA_1_HMAC
+);
+hmac_mech_info!(SHA224_HMAC_MECHINFO, CKM_SHA224_HMAC, CKK_SHA224_HMAC);
+hmac_mech_info!(
+    SHA224_HMAC_GENERAL_MECHINFO,
+    CKM_SHA224_HMAC_GENERAL,
+    CKK_SHA224_HMAC
+);
+hmac_mech_info!(SHA256_HMAC_MECHINFO, CKM_SHA256_HMAC, CKK_SHA256_HMAC);
+hmac_mech_info!(
+    SHA256_HMAC_GENERAL_MECHINFO,
+    CKM_SHA256_HMAC_GENERAL,
+    CKK_SHA256_HMAC
+);
+hmac_mech_info!(SHA384_HMAC_MECHINFO, CKM_SHA384_HMAC, CKK_SHA384_HMAC);
+hmac_mech_info!(
+    SHA384_HMAC_GENERAL_MECHINFO,
+    CKM_SHA384_HMAC_GENERAL,
+    CKK_SHA384_HMAC
+);
+hmac_mech_info!(SHA512_HMAC_MECHINFO, CKM_SHA512_HMAC, CKK_SHA512_HMAC);
+hmac_mech_info!(
+    SHA512_HMAC_GENERAL_MECHINFO,
+    CKM_SHA512_HMAC_GENERAL,
+    CKK_SHA512_HMAC
+);
+hmac_mech_info!(SHA3_224_HMAC_MECHINFO, CKM_SHA3_224_HMAC, CKK_SHA3_224_HMAC);
+hmac_mech_info!(
+    SHA3_224_HMAC_GENERAL_MECHINFO,
+    CKM_SHA3_224_HMAC_GENERAL,
+    CKK_SHA224_HMAC
+);
+hmac_mech_info!(SHA3_256_HMAC_MECHINFO, CKM_SHA3_256_HMAC, CKK_SHA3_256_HMAC);
+hmac_mech_info!(
+    SHA3_256_HMAC_GENERAL_MECHINFO,
+    CKM_SHA3_256_HMAC_GENERAL,
+    CKK_SHA3_256_HMAC
+);
+hmac_mech_info!(SHA3_384_HMAC_MECHINFO, CKM_SHA3_384_HMAC, CKK_SHA3_384_HMAC);
+hmac_mech_info!(
+    SHA3_384_HMAC_GENERAL_MECHINFO,
+    CKM_SHA3_384_HMAC_GENERAL,
+    CKK_SHA3_384_HMAC
+);
+hmac_mech_info!(SHA3_512_HMAC_MECHINFO, CKM_SHA3_512_HMAC, CKK_SHA3_512_HMAC);
+hmac_mech_info!(
+    SHA3_512_HMAC_GENERAL_MECHINFO,
+    CKM_SHA3_512_HMAC_GENERAL,
+    CKK_SHA3_512_HMAC
+);
+hmac_mech_info!(
+    SHA512_224_HMAC_MECHINFO,
+    CKM_SHA512_224_HMAC,
+    CKK_SHA512_224_HMAC
+);
+hmac_mech_info!(
+    SHA512_224_HMAC_GENERAL_MECHINFO,
+    CKM_SHA512_224_HMAC_GENERAL,
+    CKK_SHA512_224_HMAC
+);
+hmac_mech_info!(
+    SHA512_256_HMAC_MECHINFO,
+    CKM_SHA512_256_HMAC,
+    CKK_SHA512_256_HMAC
+);
+hmac_mech_info!(
+    SHA512_256_HMAC_GENERAL_MECHINFO,
+    CKM_SHA512_256_HMAC_GENERAL,
+    CKK_SHA512_256_HMAC
+);
+
+// Key Generation Mechanisms for HMAC
+macro_rules! hmac_key_mech_info {
+    ($name:ident, $mech_type:expr, $key_type:expr) => {
+        static $name: MechanismInfo = MechanismInfo {
+            mech_type: $mech_type,
+            info: CK_MECHANISM_INFO {
+                ulMinKeySize: key::MIN_GENERIC_SECRET_KEY_SIZE as CK_ULONG,
+                ulMaxKeySize: key::MAX_GENERIC_SECRET_KEY_SIZE as CK_ULONG,
+                flags: CKF_GENERATE,
+            },
+            key_sizes_kind: KeySizeKind::Bytes,
+            key_type: Some($key_type),
+        };
+    };
+}
+
+#[cfg(not(feature = "no_sha1"))]
+hmac_key_mech_info!(SHA1_KEY_GEN_MECHINFO, CKM_SHA_1_KEY_GEN, CKK_SHA_1_HMAC);
+hmac_key_mech_info!(
+    SHA224_KEY_GEN_MECHINFO,
+    CKM_SHA224_KEY_GEN,
+    CKK_SHA224_HMAC
+);
+hmac_key_mech_info!(
+    SHA256_KEY_GEN_MECHINFO,
+    CKM_SHA256_KEY_GEN,
+    CKK_SHA256_HMAC
+);
+hmac_key_mech_info!(
+    SHA384_KEY_GEN_MECHINFO,
+    CKM_SHA384_KEY_GEN,
+    CKK_SHA384_HMAC
+);
+hmac_key_mech_info!(
+    SHA512_KEY_GEN_MECHINFO,
+    CKM_SHA512_KEY_GEN,
+    CKK_SHA512_HMAC
+);
+hmac_key_mech_info!(
+    SHA3_224_KEY_GEN_MECHINFO,
+    CKM_SHA3_224_KEY_GEN,
+    CKK_SHA3_224_HMAC
+);
+hmac_key_mech_info!(
+    SHA3_256_KEY_GEN_MECHINFO,
+    CKM_SHA3_256_KEY_GEN,
+    CKK_SHA3_256_HMAC
+);
+hmac_key_mech_info!(
+    SHA3_384_KEY_GEN_MECHINFO,
+    CKM_SHA3_384_KEY_GEN,
+    CKK_SHA3_384_HMAC
+);
+hmac_key_mech_info!(
+    SHA3_512_KEY_GEN_MECHINFO,
+    CKM_SHA3_512_KEY_GEN,
+    CKK_SHA3_512_HMAC
+);
+hmac_key_mech_info!(
+    SHA512_224_KEY_GEN_MECHINFO,
+    CKM_SHA512_224_KEY_GEN,
+    CKK_SHA512_224_HMAC
+);
+hmac_key_mech_info!(
+    SHA512_256_KEY_GEN_MECHINFO,
+    CKM_SHA512_256_KEY_GEN,
+    CKK_SHA512_256_HMAC
+);
+
+#[cfg(feature = "no_sha1")]
+const HMAC_MECH_SET_LEN: usize = 10;
+#[cfg(not(feature = "no_sha1"))]
+const HMAC_MECH_SET_LEN: usize = 11;
 /// Object that holds Mechanisms for HMAC
-static HMAC_MECHS: LazyLock<Vec<(CK_MECHANISM_TYPE, Box<dyn Mechanism>)>> =
+static HMAC_MECHS: LazyLock<[Box<dyn Mechanism>; HMAC_MECH_SET_LEN * 2]> =
     LazyLock::new(|| {
-        let mut v =
-            Vec::<(CK_MECHANISM_TYPE, Box<dyn Mechanism>)>::with_capacity(
-                hash::HASH_MECH_SET.len() * 2,
-            );
-        for hs in &hash::HASH_MECH_SET {
-            v.push((
-                hs.mac,
-                Box::new(HMACMechanism {
-                    minfo: MechanismInfo::new(
-                        hs.mac,
-                        0,
-                        0,
-                        CKF_SIGN | CKF_VERIFY,
-                        KeySizeKind::Unused,
-                        Some(hs.key_type),
-                    ),
-                    minlen: hs.hash_size,
-                    maxlen: hs.hash_size,
-                }),
-            ));
-            v.push((
-                hs.mac_general,
-                Box::new(HMACMechanism {
-                    minfo: MechanismInfo::new(
-                        hs.mac_general,
-                        0,
-                        0,
-                        CKF_SIGN | CKF_VERIFY,
-                        KeySizeKind::Unused,
-                        Some(hs.key_type),
-                    ),
-                    minlen: 1,
-                    maxlen: hs.hash_size,
-                }),
-            ));
-        }
-        v
+        [
+            #[cfg(not(feature = "no_sha1"))]
+            Box::new(HMACMechanism {
+                mechinfo: &SHA1_HMAC_MECHINFO,
+                minlen: hash::HASH_LEN_SHA1,
+                maxlen: hash::HASH_LEN_SHA1,
+            }),
+            #[cfg(not(feature = "no_sha1"))]
+            Box::new(HMACMechanism {
+                mechinfo: &SHA1_HMAC_GENERAL_MECHINFO,
+                minlen: 1,
+                maxlen: hash::HASH_LEN_SHA1,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA224_HMAC_MECHINFO,
+                minlen: hash::HASH_LEN_SHA224,
+                maxlen: hash::HASH_LEN_SHA224,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA224_HMAC_GENERAL_MECHINFO,
+                minlen: 1,
+                maxlen: hash::HASH_LEN_SHA224,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA256_HMAC_MECHINFO,
+                minlen: hash::HASH_LEN_SHA256,
+                maxlen: hash::HASH_LEN_SHA256,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA256_HMAC_GENERAL_MECHINFO,
+                minlen: 1,
+                maxlen: hash::HASH_LEN_SHA256,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA384_HMAC_MECHINFO,
+                minlen: hash::HASH_LEN_SHA384,
+                maxlen: hash::HASH_LEN_SHA384,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA384_HMAC_GENERAL_MECHINFO,
+                minlen: 1,
+                maxlen: hash::HASH_LEN_SHA384,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA512_HMAC_MECHINFO,
+                minlen: hash::HASH_LEN_SHA512,
+                maxlen: hash::HASH_LEN_SHA512,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA512_HMAC_GENERAL_MECHINFO,
+                minlen: 1,
+                maxlen: hash::HASH_LEN_SHA512,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA3_224_HMAC_MECHINFO,
+                minlen: hash::HASH_LEN_SHA3_224,
+                maxlen: hash::HASH_LEN_SHA3_224,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA3_224_HMAC_GENERAL_MECHINFO,
+                minlen: 1,
+                maxlen: hash::HASH_LEN_SHA3_224,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA3_256_HMAC_MECHINFO,
+                minlen: hash::HASH_LEN_SHA3_256,
+                maxlen: hash::HASH_LEN_SHA3_256,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA3_256_HMAC_GENERAL_MECHINFO,
+                minlen: 1,
+                maxlen: hash::HASH_LEN_SHA3_256,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA3_384_HMAC_MECHINFO,
+                minlen: hash::HASH_LEN_SHA3_384,
+                maxlen: hash::HASH_LEN_SHA3_384,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA3_384_HMAC_GENERAL_MECHINFO,
+                minlen: 1,
+                maxlen: hash::HASH_LEN_SHA3_384,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA3_512_HMAC_MECHINFO,
+                minlen: hash::HASH_LEN_SHA3_512,
+                maxlen: hash::HASH_LEN_SHA3_512,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA3_512_HMAC_GENERAL_MECHINFO,
+                minlen: 1,
+                maxlen: hash::HASH_LEN_SHA3_512,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA512_224_HMAC_MECHINFO,
+                minlen: hash::HASH_LEN_SHA512_224,
+                maxlen: hash::HASH_LEN_SHA512_224,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA512_224_HMAC_GENERAL_MECHINFO,
+                minlen: 1,
+                maxlen: hash::HASH_LEN_SHA512_224,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA512_256_HMAC_MECHINFO,
+                minlen: hash::HASH_LEN_SHA512_256,
+                maxlen: hash::HASH_LEN_SHA512_256,
+            }),
+            Box::new(HMACMechanism {
+                mechinfo: &SHA512_256_HMAC_GENERAL_MECHINFO,
+                minlen: 1,
+                maxlen: hash::HASH_LEN_SHA512_256,
+            }),
+        ]
     });
 
 /// Object that holds Key Operations Mechanisms for HMAC
-static HMAC_KEY_MECHS: LazyLock<Vec<(CK_MECHANISM_TYPE, Box<dyn Mechanism>)>> =
+static HMAC_KEY_MECHS: LazyLock<[Box<dyn Mechanism>; HMAC_MECH_SET_LEN]> =
     LazyLock::new(|| {
-        let mut v =
-            Vec::<(CK_MECHANISM_TYPE, Box<dyn Mechanism>)>::with_capacity(
-                hash::HASH_MECH_SET.len(),
-            );
-        for hs in &hash::HASH_MECH_SET {
-            /* Key Operations */
-            v.push((
-                hs.key_gen,
-                Box::new(GenericSecretKeyMechanism::new(
-                    hs.key_gen,
-                    hs.key_type,
-                    MIN_GENERIC_SECRET_KEY_SIZE,
-                    MAX_GENERIC_SECRET_KEY_SIZE,
-                    KeySizeKind::Bytes,
-                )),
-            ));
-        }
-        v
+        [
+            #[cfg(not(feature = "no_sha1"))]
+            Box::new(GenericSecretKeyMechanism::new(&SHA1_KEY_GEN_MECHINFO)),
+            Box::new(GenericSecretKeyMechanism::new(&SHA224_KEY_GEN_MECHINFO)),
+            Box::new(GenericSecretKeyMechanism::new(&SHA256_KEY_GEN_MECHINFO)),
+            Box::new(GenericSecretKeyMechanism::new(&SHA384_KEY_GEN_MECHINFO)),
+            Box::new(GenericSecretKeyMechanism::new(&SHA512_KEY_GEN_MECHINFO)),
+            Box::new(GenericSecretKeyMechanism::new(
+                &SHA3_224_KEY_GEN_MECHINFO,
+            )),
+            Box::new(GenericSecretKeyMechanism::new(
+                &SHA3_256_KEY_GEN_MECHINFO,
+            )),
+            Box::new(GenericSecretKeyMechanism::new(
+                &SHA3_384_KEY_GEN_MECHINFO,
+            )),
+            Box::new(GenericSecretKeyMechanism::new(
+                &SHA3_512_KEY_GEN_MECHINFO,
+            )),
+            Box::new(GenericSecretKeyMechanism::new(
+                &SHA512_224_KEY_GEN_MECHINFO,
+            )),
+            Box::new(GenericSecretKeyMechanism::new(
+                &SHA512_256_KEY_GEN_MECHINFO,
+            )),
+        ]
     });
 
-/// Creates static key factories for each key type in HASH_MECH_SET
+/// Creates static key factories for each key type
 /// at process initialization or on first use
 static HMAC_SECRET_KEY_FACTORIES: LazyLock<
-    Vec<(CK_KEY_TYPE, Box<dyn ObjectFactory>)>,
+    [(CK_KEY_TYPE, Box<dyn ObjectFactory>); HMAC_MECH_SET_LEN],
 > = LazyLock::new(|| {
-    let mut v = Vec::<(CK_KEY_TYPE, Box<dyn ObjectFactory>)>::with_capacity(
-        hash::HASH_MECH_SET.len(),
-    );
-    for hs in &hash::HASH_MECH_SET {
-        v.push((
-            hs.key_type,
+    [
+        #[cfg(not(feature = "no_sha1"))]
+        (
+            CKK_SHA_1_HMAC,
             Box::new(GenericSecretKeyFactory::with_default_key_size(
-                hs.hash_size,
+                hash::HASH_LEN_SHA1,
             )),
-        ));
-    }
-    v
+        ),
+        (
+            CKK_SHA224_HMAC,
+            Box::new(GenericSecretKeyFactory::with_default_key_size(
+                hash::HASH_LEN_SHA224,
+            )),
+        ),
+        (
+            CKK_SHA256_HMAC,
+            Box::new(GenericSecretKeyFactory::with_default_key_size(
+                hash::HASH_LEN_SHA256,
+            )),
+        ),
+        (
+            CKK_SHA384_HMAC,
+            Box::new(GenericSecretKeyFactory::with_default_key_size(
+                hash::HASH_LEN_SHA384,
+            )),
+        ),
+        (
+            CKK_SHA512_HMAC,
+            Box::new(GenericSecretKeyFactory::with_default_key_size(
+                hash::HASH_LEN_SHA512,
+            )),
+        ),
+        (
+            CKK_SHA3_224_HMAC,
+            Box::new(GenericSecretKeyFactory::with_default_key_size(
+                hash::HASH_LEN_SHA3_224,
+            )),
+        ),
+        (
+            CKK_SHA3_256_HMAC,
+            Box::new(GenericSecretKeyFactory::with_default_key_size(
+                hash::HASH_LEN_SHA3_256,
+            )),
+        ),
+        (
+            CKK_SHA3_384_HMAC,
+            Box::new(GenericSecretKeyFactory::with_default_key_size(
+                hash::HASH_LEN_SHA3_384,
+            )),
+        ),
+        (
+            CKK_SHA3_512_HMAC,
+            Box::new(GenericSecretKeyFactory::with_default_key_size(
+                hash::HASH_LEN_SHA3_512,
+            )),
+        ),
+        (
+            CKK_SHA512_224_HMAC,
+            Box::new(GenericSecretKeyFactory::with_default_key_size(
+                hash::HASH_LEN_SHA512_224,
+            )),
+        ),
+        (
+            CKK_SHA512_256_HMAC,
+            Box::new(GenericSecretKeyFactory::with_default_key_size(
+                hash::HASH_LEN_SHA512_256,
+            )),
+        ),
+    ]
 });
+
+pub fn hmac_mech_to_mechinfo(
+    mech: CK_MECHANISM_TYPE,
+) -> Result<&'static MechanismInfo> {
+    Ok(match mech {
+        #[cfg(not(feature = "no_sha1"))]
+        CKM_SHA_1_HMAC => &SHA1_HMAC_MECHINFO,
+        #[cfg(not(feature = "no_sha1"))]
+        CKM_SHA_1_HMAC_GENERAL => &SHA1_HMAC_GENERAL_MECHINFO,
+        CKM_SHA224_HMAC => &SHA224_HMAC_MECHINFO,
+        CKM_SHA224_HMAC_GENERAL => &SHA224_HMAC_GENERAL_MECHINFO,
+        CKM_SHA256_HMAC => &SHA256_HMAC_MECHINFO,
+        CKM_SHA256_HMAC_GENERAL => &SHA256_HMAC_GENERAL_MECHINFO,
+        CKM_SHA384_HMAC => &SHA384_HMAC_MECHINFO,
+        CKM_SHA384_HMAC_GENERAL => &SHA384_HMAC_GENERAL_MECHINFO,
+        CKM_SHA512_HMAC => &SHA512_HMAC_MECHINFO,
+        CKM_SHA512_HMAC_GENERAL => &SHA512_HMAC_GENERAL_MECHINFO,
+        CKM_SHA3_224_HMAC => &SHA3_224_HMAC_MECHINFO,
+        CKM_SHA3_224_HMAC_GENERAL => &SHA3_224_HMAC_GENERAL_MECHINFO,
+        CKM_SHA3_256_HMAC => &SHA3_256_HMAC_MECHINFO,
+        CKM_SHA3_256_HMAC_GENERAL => &SHA3_256_HMAC_GENERAL_MECHINFO,
+        CKM_SHA3_384_HMAC => &SHA3_384_HMAC_MECHINFO,
+        CKM_SHA3_384_HMAC_GENERAL => &SHA3_384_HMAC_GENERAL_MECHINFO,
+        CKM_SHA3_512_HMAC => &SHA3_512_HMAC_MECHINFO,
+        CKM_SHA3_512_HMAC_GENERAL => &SHA3_512_HMAC_GENERAL_MECHINFO,
+        CKM_SHA512_224_HMAC => &SHA512_224_HMAC_MECHINFO,
+        CKM_SHA512_224_HMAC_GENERAL => &SHA512_224_HMAC_GENERAL_MECHINFO,
+        CKM_SHA512_256_HMAC => &SHA512_256_HMAC_MECHINFO,
+        CKM_SHA512_256_HMAC_GENERAL => &SHA512_256_HMAC_GENERAL_MECHINFO,
+        _ => return Err(CKR_MECHANISM_INVALID)?,
+    })
+}
 
 /// Internal function to register only the HMAC mechanisms
 ///
@@ -107,17 +447,17 @@ static HMAC_SECRET_KEY_FACTORIES: LazyLock<
 #[cfg(feature = "tlskdf")]
 pub fn register_mechs_only(mechs: &mut Mechanisms) {
     for m in &(*HMAC_MECHS) {
-        mechs.add_mechanism(m.0, &m.1);
+        mechs.add_mechanism(m.mechinfo().mech_type, m);
     }
 }
 
 /// Registers all HMAC related mechanisms and key factories
 pub fn register(mechs: &mut Mechanisms, ot: &mut ObjectFactories) {
     for m in &(*HMAC_MECHS) {
-        mechs.add_mechanism(m.0, &m.1);
+        mechs.add_mechanism(m.mechinfo().mech_type, m);
     }
     for m in &(*HMAC_KEY_MECHS) {
-        mechs.add_mechanism(m.0, &m.1);
+        mechs.add_mechanism(m.mechinfo().mech_type, m);
     }
     for f in &(*HMAC_SECRET_KEY_FACTORIES) {
         ot.add_factory(ObjectType::new(CKO_SECRET_KEY, f.0), &f.1);
@@ -148,15 +488,45 @@ impl HmacKey {
 
 /// Helper function that returns the underlying hash output size
 ///
-/// Uses the hash module's `HASH_MECH_SET` map to retrieve the data.
 /// `mech` can be the Hash or any of the HMAC mechanism types
 pub fn hmac_size(mech: CK_MECHANISM_TYPE) -> usize {
-    for hs in &hash::HASH_MECH_SET {
-        if hs.hash == mech || hs.mac == mech || hs.mac_general == mech {
-            return hs.hash_size;
+    match mech {
+        #[cfg(not(feature = "no_sha1"))]
+        CKM_SHA_1 | CKM_SHA_1_HMAC | CKM_SHA_1_HMAC_GENERAL => {
+            hash::HASH_LEN_SHA1
         }
+        CKM_SHA224 | CKM_SHA224_HMAC | CKM_SHA224_HMAC_GENERAL => {
+            hash::HASH_LEN_SHA224
+        }
+        CKM_SHA256 | CKM_SHA256_HMAC | CKM_SHA256_HMAC_GENERAL => {
+            hash::HASH_LEN_SHA256
+        }
+        CKM_SHA384 | CKM_SHA384_HMAC | CKM_SHA384_HMAC_GENERAL => {
+            hash::HASH_LEN_SHA384
+        }
+        CKM_SHA512 | CKM_SHA512_HMAC | CKM_SHA512_HMAC_GENERAL => {
+            hash::HASH_LEN_SHA512
+        }
+        CKM_SHA3_224 | CKM_SHA3_224_HMAC | CKM_SHA3_224_HMAC_GENERAL => {
+            hash::HASH_LEN_SHA3_224
+        }
+        CKM_SHA3_256 | CKM_SHA3_256_HMAC | CKM_SHA3_256_HMAC_GENERAL => {
+            hash::HASH_LEN_SHA3_256
+        }
+        CKM_SHA3_384 | CKM_SHA3_384_HMAC | CKM_SHA3_384_HMAC_GENERAL => {
+            hash::HASH_LEN_SHA3_384
+        }
+        CKM_SHA3_512 | CKM_SHA3_512_HMAC | CKM_SHA3_512_HMAC_GENERAL => {
+            hash::HASH_LEN_SHA3_512
+        }
+        CKM_SHA512_224 | CKM_SHA512_224_HMAC | CKM_SHA512_224_HMAC_GENERAL => {
+            hash::HASH_LEN_SHA512_224
+        }
+        CKM_SHA512_256 | CKM_SHA512_256_HMAC | CKM_SHA512_256_HMAC_GENERAL => {
+            hash::HASH_LEN_SHA512_256
+        }
+        _ => CK_UNAVAILABLE_INFORMATION as usize,
     }
-    hash::INVALID_HASH_SIZE
 }
 
 /// Returns the standard HMAC mechanism associated to the provided hash
@@ -182,7 +552,7 @@ pub fn hash_to_hmac_mech(mech: CK_MECHANISM_TYPE) -> Result<CK_MECHANISM_TYPE> {
 #[derive(Debug)]
 struct HMACMechanism {
     /// General mechanism information
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
     /// Minimum output length
     minlen: usize,
     /// Maximum output length
@@ -208,7 +578,7 @@ impl HMACMechanism {
             return Err(CKR_KEY_TYPE_INCONSISTENT)?;
         }
         let t = key.get_attr_as_ulong(CKA_KEY_TYPE)?;
-        if t != CKK_GENERIC_SECRET && t != self.minfo.key_type().unwrap() {
+        if t != CKK_GENERIC_SECRET && t != self.mechinfo.key_type.unwrap() {
             return Err(CKR_KEY_TYPE_INCONSISTENT)?;
         }
         if !key.get_attr_as_bool(op).or::<Error>(Ok(false))? {
@@ -270,7 +640,7 @@ impl HMACMechanism {
             _ => return Err(CKR_MECHANISM_INVALID)?,
         };
         HMACOperation::new(
-            mech.mechanism,
+            self.mechinfo,
             self.check_and_fetch_key(keyobj, op_attr)?,
             self.check_and_fetch_param(mech)?,
             signature,
@@ -279,7 +649,6 @@ impl HMACMechanism {
 
     fn restore_op(
         &self,
-        mech_type: CK_MECHANISM_TYPE,
         keyobj: &Object,
         op_type: CK_FLAGS,
         signature: Option<&[u8]>,
@@ -302,7 +671,7 @@ impl HMACMechanism {
             _ => return Err(CKR_MECHANISM_INVALID)?,
         };
         HMACOperation::restore(
-            mech_type,
+            self.mechinfo,
             self.check_and_fetch_key(keyobj, op_attr)?,
             signature,
             state,
@@ -313,7 +682,7 @@ impl HMACMechanism {
 impl Mechanism for HMACMechanism {
     /// Returns a reference to the mechanism info
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        self.mechinfo
     }
 
     /// Initializes a pure MAC operation, used internally only
@@ -337,13 +706,11 @@ impl Mechanism for HMACMechanism {
 
     fn sign_restore(
         &self,
-        mech_type: CK_MECHANISM_TYPE,
+        _: CK_MECHANISM_TYPE,
         keyobj: &Object,
         state: &[u8],
     ) -> Result<Box<dyn Sign>> {
-        Ok(Box::new(
-            self.restore_op(mech_type, keyobj, CKF_SIGN, None, state)?,
-        ))
+        Ok(Box::new(self.restore_op(keyobj, CKF_SIGN, None, state)?))
     }
 
     /// Initializes an HMAC operation for the Verify operation
@@ -357,13 +724,11 @@ impl Mechanism for HMACMechanism {
 
     fn verify_restore(
         &self,
-        mech_type: CK_MECHANISM_TYPE,
+        _: CK_MECHANISM_TYPE,
         keyobj: &Object,
         state: &[u8],
     ) -> Result<Box<dyn Verify>> {
-        Ok(Box::new(
-            self.restore_op(mech_type, keyobj, CKF_VERIFY, None, state)?,
-        ))
+        Ok(Box::new(self.restore_op(keyobj, CKF_VERIFY, None, state)?))
     }
 
     /// Initializes an HMAC operation for the VerifySignature operation
@@ -387,21 +752,12 @@ impl Mechanism for HMACMechanism {
 /// for the FIPS self-test in the native tlskdf implementation.
 #[cfg(any(feature = "fips", test))]
 pub(crate) fn test_get_hmac(mech: CK_MECHANISM_TYPE) -> Box<dyn Mechanism> {
-    for hs in &hash::HASH_MECH_SET {
-        if hs.mac == mech {
-            return Box::new(HMACMechanism {
-                minfo: MechanismInfo::new(
-                    mech,
-                    0,
-                    0,
-                    CKF_SIGN | CKF_VERIFY,
-                    KeySizeKind::Unused,
-                    Some(hs.key_type),
-                ),
-                minlen: hs.hash_size,
-                maxlen: hs.hash_size,
-            });
-        }
-    }
-    panic!("Invalid mech {}", mech);
+    let mechinfo = hmac_mech_to_mechinfo(mech).unwrap();
+    let len = hmac_size(mech);
+
+    return Box::new(HMACMechanism {
+        mechinfo: mechinfo,
+        minlen: len,
+        maxlen: len,
+    });
 }

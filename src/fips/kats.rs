@@ -4,7 +4,7 @@
 use super::set_fips_error_state;
 use crate::attribute::Attribute;
 use crate::error::Result;
-use crate::hmac::test_get_hmac;
+use crate::hmac::{hmac_mech_to_mechinfo, test_get_hmac};
 use crate::mechanism::Verify;
 use crate::native::hmac::HMACOperation;
 use crate::native::tlskdf::TLSPRF;
@@ -53,7 +53,11 @@ pub static HMAC_SELFTEST: LazyLock<FIPSSelftest> = LazyLock::new(|| {
         0x44, 0x5D, 0xE3, 0x31, 0x04, 0x01, 0x72, 0x6B,
     ];
 
-    let mut hmac = match HMACOperation::internal(CKM_SHA256_HMAC, secret, 32) {
+    let mechinfo = match hmac_mech_to_mechinfo(CKM_SHA256_HMAC) {
+        Ok(h) => h,
+        Err(_) => return FIPSSelftest::fail(),
+    };
+    let mut hmac = match HMACOperation::internal(mechinfo, secret, 32) {
         Ok(h) => h,
         Err(_) => return FIPSSelftest::fail(),
     };

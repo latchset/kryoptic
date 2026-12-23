@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 use crate::attribute::{Attribute, CkAttrs};
 use crate::error::{Error, Result};
 use crate::hash::{HASH_LEN_SHA1, HASH_LEN_SHA256, HASH_LEN_SHA512};
+use crate::hmac::hmac_mech_to_mechinfo;
 use crate::mechanism::{
     Mac, MechOperation, Mechanism, Mechanisms, Sign, Verify,
 };
@@ -22,6 +23,30 @@ use crate::object::otp::OTPKeyFactory;
 use crate::object::{Object, ObjectType};
 use crate::pkcs11::*;
 use crate::session::OpIntState;
+
+const HOTP_MIN_KEY_SIZE: usize = HASH_LEN_SHA1;
+const HOTP_MAX_KEY_SIZE: usize = HASH_LEN_SHA512;
+
+static HOTP_KEY_GEN_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_HOTP_KEY_GEN,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: HOTP_MIN_KEY_SIZE as CK_ULONG,
+        ulMaxKeySize: HOTP_MAX_KEY_SIZE as CK_ULONG,
+        flags: CKF_GENERATE,
+    },
+    key_sizes_kind: KeySizeKind::Bytes,
+    key_type: Some(CKK_HOTP),
+};
+static HOTP_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_HOTP,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: 0,
+        ulMaxKeySize: 0,
+        flags: CKF_SIGN | CKF_VERIFY,
+    },
+    key_sizes_kind: KeySizeKind::Unused,
+    key_type: Some(CKK_HOTP),
+};
 
 /// Object that holds HOTP Mechanisms
 pub(crate) static HOTP_MECHS: LazyLock<[Box<dyn Mechanism>; 2]> =
@@ -273,35 +298,25 @@ impl SecretKeyFactory for HOTPKeyFactory {
 
 impl OTPKeyFactory for HOTPKeyFactory {}
 
-const HOTP_MIN_KEY_SIZE: usize = HASH_LEN_SHA1;
-const HOTP_MAX_KEY_SIZE: usize = HASH_LEN_SHA512;
-
 /// Generic reusable object to represent mechanisms associated
 /// with HOTP key objects
 #[derive(Debug)]
 pub struct HOTPKeyMechanism {
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl HOTPKeyMechanism {
     /// Instantiates a mechanism info for HOTP key type
     pub fn new() -> HOTPKeyMechanism {
         HOTPKeyMechanism {
-            minfo: MechanismInfo::new(
-                CKM_HOTP_KEY_GEN,
-                HOTP_MIN_KEY_SIZE,
-                HOTP_MAX_KEY_SIZE,
-                CKF_GENERATE,
-                KeySizeKind::Bytes,
-                Some(CKK_HOTP),
-            ),
+            mechinfo: &HOTP_KEY_GEN_MECHINFO,
         }
     }
 }
 
 impl Mechanism for HOTPKeyMechanism {
-    fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+    fn mechinfo(&self) -> &'static MechanismInfo {
+        self.mechinfo
     }
 
     fn generate_key(
@@ -330,28 +345,21 @@ impl Mechanism for HOTPKeyMechanism {
 /// Generic reusable object to represent HOTP signature and verification mechanism
 #[derive(Debug)]
 pub struct HOTPMechanism {
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl HOTPMechanism {
     /// Instantiates a mechanism info for HOTP mechanism
     pub fn new() -> HOTPMechanism {
         HOTPMechanism {
-            minfo: MechanismInfo::new(
-                CKM_HOTP,
-                0,
-                0,
-                CKF_SIGN | CKF_VERIFY,
-                KeySizeKind::Unused,
-                Some(CKK_HOTP),
-            ),
+            mechinfo: &HOTP_MECHINFO,
         }
     }
 }
 
 impl Mechanism for HOTPMechanism {
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        &self.mechinfo
     }
 
     fn sign_new(
@@ -395,7 +403,7 @@ impl Mechanism for HOTPMechanism {
 
 #[derive(Debug)]
 pub struct HOTPOperation {
-    mech_type: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     hmac: HMACOperation,
     counter: [u8; 8],
     key_handle: CK_OBJECT_HANDLE,
@@ -480,10 +488,18 @@ impl HOTPOperation {
             HASH_LEN_SHA512 => (CKM_SHA512_HMAC, HASH_LEN_SHA512),
             _ => return Err(CKR_GENERAL_ERROR)?,
         };
-        let hmac = HMACOperation::internal(hmac_mech, key_val, mac_len)?;
+        let hmac = HMACOperation::internal(
+            hmac_mech_to_mechinfo(hmac_mech)?,
+            key_val,
+            mac_len,
+        )?;
 
         Ok(HOTPOperation {
-            mech_type: mech.mechanism,
+            mechinfo: match mech.mechanism {
+                CKM_HOTP_KEY_GEN => &HOTP_KEY_GEN_MECHINFO,
+                CKM_HOTP => &HOTP_MECHINFO,
+                _ => return Err(CKR_GENERAL_ERROR)?,
+            },
             hmac,
             counter,
             key_handle: key.get_handle(),
@@ -523,8 +539,8 @@ impl HOTPOperation {
 }
 
 impl MechOperation for HOTPOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech_type)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(&self.mechinfo)
     }
 
     fn finalized(&self) -> bool {

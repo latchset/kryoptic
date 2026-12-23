@@ -19,17 +19,21 @@ use crate::native::sshkdf::*;
 #[cfg(feature = "fips")]
 use crate::ossl::sshkdf::*;
 
+static SSHKDF_DERIVE_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: KRM_SSHKDF_DERIVE,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: 0,
+        ulMaxKeySize: 0,
+        flags: CKF_DERIVE,
+    },
+    key_sizes_kind: KeySizeKind::Unused,
+    key_type: None,
+};
+
 /// Object that holds the Mechanism for SSHKDF
 static SSH_KDF_MECH: LazyLock<Box<dyn Mechanism>> = LazyLock::new(|| {
     Box::new(SSHKDFMechanism {
-        minfo: MechanismInfo::new(
-            KRM_SSHKDF_DERIVE,
-            0,
-            0,
-            CKF_DERIVE,
-            KeySizeKind::Unused,
-            None,
-        ),
+        mechinfo: &SSHKDF_DERIVE_MECHINFO,
     })
 });
 
@@ -40,22 +44,22 @@ pub fn register(mechs: &mut Mechanisms, _: &mut ObjectFactories) {
 
 #[derive(Debug)]
 struct SSHKDFMechanism {
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl Mechanism for SSHKDFMechanism {
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        self.mechinfo
     }
 
     fn derive_operation(&self, mech: &CK_MECHANISM) -> Result<Box<dyn Derive>> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_DERIVE != CKF_DERIVE {
             return Err(CKR_MECHANISM_INVALID)?;
         }
 
-        match mech.mechanism {
-            KRM_SSHKDF_DERIVE => Ok(Box::new(SSHKDFOperation::new(mech)?)),
-            _ => Err(CKR_MECHANISM_INVALID)?,
-        }
+        Ok(Box::new(SSHKDFOperation::new(mech, self.mechinfo)?))
     }
 }

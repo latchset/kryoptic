@@ -16,7 +16,7 @@ use ossl::digest::OsslDigest;
 #[derive(Debug)]
 pub struct HashOperation {
     /// The specific hash mechanism being used (e.g., CKM_SHA256).
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// The underlying OpenSSL digest (algorithm and context).
     hasher: OsslDigest,
     /// Enum indicating the internal operation state.
@@ -26,12 +26,12 @@ pub struct HashOperation {
 impl HashOperation {
     /// Creates a new `HashOperation` for the specified mechanism type.
     /// Determines the OpenSSL algorithm name from the mechanism type.
-    pub fn new(mech: CK_MECHANISM_TYPE) -> Result<HashOperation> {
+    pub fn new(mechinfo: &'static MechanismInfo) -> Result<HashOperation> {
         Ok(HashOperation {
-            mech: mech,
+            mechinfo: mechinfo,
             hasher: OsslDigest::new(
                 osslctx(),
-                mech_type_to_digest_alg(mech)?,
+                mech_type_to_digest_alg(mechinfo.mech_type)?,
                 None,
             )?,
             state: OpIntState::Initialized,
@@ -39,10 +39,10 @@ impl HashOperation {
     }
 
     pub fn restore(
-        mech: CK_MECHANISM_TYPE,
+        mechinfo: &'static MechanismInfo,
         state: &[u8],
     ) -> Result<HashOperation> {
-        let mut op = Self::new(mech)?;
+        let mut op = Self::new(mechinfo)?;
         op.hasher.set_state(state)?;
         op.state = OpIntState::Updated;
         Ok(op)
@@ -50,8 +50,8 @@ impl HashOperation {
 }
 
 impl MechOperation for HashOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {

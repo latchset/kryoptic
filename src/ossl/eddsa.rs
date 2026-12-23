@@ -125,7 +125,7 @@ pub fn eddsa_object_to_pkey(
 #[derive(Debug)]
 pub struct EddsaOperation {
     /// The specific EdDSA mechanism type (always CKM_EDDSA).
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// Expected signature length (depends on the curve Ed25519/Ed448).
     output_len: usize,
     /// Enum indicating the internal operation state.
@@ -148,6 +148,7 @@ impl EddsaOperation {
         flag: CK_FLAGS,
         mech: &CK_MECHANISM,
         key: &Object,
+        mechinfo: &'static MechanismInfo,
         signature: Option<Vec<u8>>,
     ) -> Result<EddsaOperation> {
         #[cfg(feature = "fips")]
@@ -174,7 +175,7 @@ impl EddsaOperation {
         fips_approval.update();
 
         Ok(EddsaOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             output_len: output_len,
             state: OpIntState::Initialized,
             requires_login: key.always_auth(),
@@ -188,18 +189,18 @@ impl EddsaOperation {
     pub fn sign_new(
         mech: &CK_MECHANISM,
         key: &Object,
-        _: &CK_MECHANISM_INFO,
+        mechinfo: &'static MechanismInfo,
     ) -> Result<EddsaOperation> {
-        Self::new_op(CKF_SIGN, mech, key, None)
+        Self::new_op(CKF_SIGN, mech, key, mechinfo, None)
     }
 
     /// Creates a new `EddsaOperation` for verification.
     pub fn verify_new(
         mech: &CK_MECHANISM,
         key: &Object,
-        _: &CK_MECHANISM_INFO,
+        mechinfo: &'static MechanismInfo,
     ) -> Result<EddsaOperation> {
-        Self::new_op(CKF_VERIFY, mech, key, None)
+        Self::new_op(CKF_VERIFY, mech, key, mechinfo, None)
     }
 
     /// Creates a new `EddsaOperation` for verification with a pre-supplied
@@ -207,10 +208,10 @@ impl EddsaOperation {
     pub fn verify_signature_new(
         mech: &CK_MECHANISM,
         key: &Object,
-        _: &CK_MECHANISM_INFO,
+        mechinfo: &'static MechanismInfo,
         signature: &[u8],
     ) -> Result<EddsaOperation> {
-        Self::new_op(CKF_VERIFY, mech, key, Some(signature.to_vec()))
+        Self::new_op(CKF_VERIFY, mech, key, mechinfo, Some(signature.to_vec()))
     }
 
     /// Generates an EdDSA key pair (Ed25519 or Ed448) using OpenSSL.
@@ -255,8 +256,8 @@ impl EddsaOperation {
 }
 
 impl MechOperation for EddsaOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {

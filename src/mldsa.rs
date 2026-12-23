@@ -59,16 +59,43 @@ fn mldsa_public_key_info(
     Ok(())
 }
 
-fn mldsa_mech_info(mtype: CK_MECHANISM_TYPE, flags: CK_FLAGS) -> MechanismInfo {
-    MechanismInfo::new(
-        mtype,
-        ML_DSA_44_PK_SIZE,
-        ML_DSA_87_PK_SIZE,
-        flags,
-        KeySizeKind::Bytes,
-        Some(CKK_ML_DSA),
-    )
+// ML-DSA Mechanism Info structs
+macro_rules! mldsa_mech_info {
+    ($name:ident, $mech_type:expr) => {
+        static $name: MechanismInfo = MechanismInfo {
+            mech_type: $mech_type,
+            info: CK_MECHANISM_INFO {
+                ulMinKeySize: ML_DSA_44_PK_SIZE as CK_ULONG,
+                ulMaxKeySize: ML_DSA_87_PK_SIZE as CK_ULONG,
+                flags: CKF_SIGN | CKF_VERIFY,
+            },
+            key_sizes_kind: KeySizeKind::Bytes,
+            key_type: Some(CKK_ML_DSA),
+        };
+    };
 }
+
+mldsa_mech_info!(ML_DSA_MECHINFO, CKM_ML_DSA);
+mldsa_mech_info!(HASH_ML_DSA_MECHINFO, CKM_HASH_ML_DSA);
+mldsa_mech_info!(HASH_ML_DSA_SHA224_MECHINFO, CKM_HASH_ML_DSA_SHA224);
+mldsa_mech_info!(HASH_ML_DSA_SHA256_MECHINFO, CKM_HASH_ML_DSA_SHA256);
+mldsa_mech_info!(HASH_ML_DSA_SHA384_MECHINFO, CKM_HASH_ML_DSA_SHA384);
+mldsa_mech_info!(HASH_ML_DSA_SHA512_MECHINFO, CKM_HASH_ML_DSA_SHA512);
+mldsa_mech_info!(HASH_ML_DSA_SHA3_224_MECHINFO, CKM_HASH_ML_DSA_SHA3_224);
+mldsa_mech_info!(HASH_ML_DSA_SHA3_256_MECHINFO, CKM_HASH_ML_DSA_SHA3_256);
+mldsa_mech_info!(HASH_ML_DSA_SHA3_384_MECHINFO, CKM_HASH_ML_DSA_SHA3_384);
+mldsa_mech_info!(HASH_ML_DSA_SHA3_512_MECHINFO, CKM_HASH_ML_DSA_SHA3_512);
+
+static ML_DSA_KEY_PAIR_GEN_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_ML_DSA_KEY_PAIR_GEN,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: ML_DSA_44_PK_SIZE as CK_ULONG,
+        ulMaxKeySize: ML_DSA_87_PK_SIZE as CK_ULONG,
+        flags: CKF_GENERATE_KEY_PAIR,
+    },
+    key_sizes_kind: KeySizeKind::Bytes,
+    key_type: Some(CKK_ML_DSA),
+};
 
 const MLDSA_MECHS_LEN: usize = 11;
 /// Object that holds Mechanisms for MLDSA
@@ -76,64 +103,37 @@ static MLDSA_MECHS: LazyLock<[Box<dyn Mechanism>; MLDSA_MECHS_LEN]> =
     LazyLock::new(|| {
         [
             Box::new(MlDsaMechanism {
-                minfo: mldsa_mech_info(CKM_ML_DSA, CKF_SIGN | CKF_VERIFY),
+                mechinfo: &ML_DSA_MECHINFO,
             }),
             Box::new(MlDsaMechanism {
-                minfo: mldsa_mech_info(CKM_HASH_ML_DSA, CKF_SIGN | CKF_VERIFY),
+                mechinfo: &HASH_ML_DSA_MECHINFO,
             }),
             Box::new(MlDsaMechanism {
-                minfo: mldsa_mech_info(
-                    CKM_HASH_ML_DSA_SHA224,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &HASH_ML_DSA_SHA224_MECHINFO,
             }),
             Box::new(MlDsaMechanism {
-                minfo: mldsa_mech_info(
-                    CKM_HASH_ML_DSA_SHA256,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &HASH_ML_DSA_SHA256_MECHINFO,
             }),
             Box::new(MlDsaMechanism {
-                minfo: mldsa_mech_info(
-                    CKM_HASH_ML_DSA_SHA384,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &HASH_ML_DSA_SHA384_MECHINFO,
             }),
             Box::new(MlDsaMechanism {
-                minfo: mldsa_mech_info(
-                    CKM_HASH_ML_DSA_SHA512,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &HASH_ML_DSA_SHA512_MECHINFO,
             }),
             Box::new(MlDsaMechanism {
-                minfo: mldsa_mech_info(
-                    CKM_HASH_ML_DSA_SHA3_224,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &HASH_ML_DSA_SHA3_224_MECHINFO,
             }),
             Box::new(MlDsaMechanism {
-                minfo: mldsa_mech_info(
-                    CKM_HASH_ML_DSA_SHA3_256,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &HASH_ML_DSA_SHA3_256_MECHINFO,
             }),
             Box::new(MlDsaMechanism {
-                minfo: mldsa_mech_info(
-                    CKM_HASH_ML_DSA_SHA3_384,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &HASH_ML_DSA_SHA3_384_MECHINFO,
             }),
             Box::new(MlDsaMechanism {
-                minfo: mldsa_mech_info(
-                    CKM_HASH_ML_DSA_SHA3_512,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &HASH_ML_DSA_SHA3_512_MECHINFO,
             }),
             Box::new(MlDsaMechanism {
-                minfo: mldsa_mech_info(
-                    CKM_ML_DSA_KEY_PAIR_GEN,
-                    CKF_GENERATE_KEY_PAIR,
-                ),
+                mechinfo: &ML_DSA_KEY_PAIR_GEN_MECHINFO,
             }),
         ]
     });
@@ -149,8 +149,7 @@ static PUBLIC_KEY_FACTORY: LazyLock<Box<dyn ObjectFactory>> =
 /// Registers all ML-DSA related mechanisms and key factories
 pub fn register(mechs: &mut Mechanisms, ot: &mut ObjectFactories) {
     for mbox in &(*MLDSA_MECHS) {
-        let mtype = (*mbox).mechinfo().mech_type();
-        mechs.add_mechanism(mtype, mbox);
+        mechs.add_mechanism((*mbox).mechinfo().mech_type, mbox);
     }
 
     ot.add_factory(
@@ -402,12 +401,12 @@ impl KeyFactory for MlDsaPrivFactory {}
 /// Object that represents ML-DSA related mechanisms
 #[derive(Debug)]
 struct MlDsaMechanism {
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl Mechanism for MlDsaMechanism {
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        self.mechinfo
     }
 
     fn sign_new(
@@ -423,7 +422,11 @@ impl Mechanism for MlDsaMechanism {
             Err(e) => return Err(e),
         }
         Ok(Box::new(mldsa::MlDsaOperation::sigver_new(
-            mech, key, CKF_SIGN, None,
+            mech,
+            self.mechinfo,
+            key,
+            CKF_SIGN,
+            None,
         )?))
     }
 
@@ -440,7 +443,11 @@ impl Mechanism for MlDsaMechanism {
             Err(e) => return Err(e),
         }
         Ok(Box::new(mldsa::MlDsaOperation::sigver_new(
-            mech, key, CKF_VERIFY, None,
+            mech,
+            self.mechinfo,
+            key,
+            CKF_VERIFY,
+            None,
         )?))
     }
 
@@ -459,6 +466,7 @@ impl Mechanism for MlDsaMechanism {
         }
         Ok(Box::new(mldsa::MlDsaOperation::sigver_new(
             mech,
+            self.mechinfo,
             key,
             CKF_VERIFY,
             Some(signature),

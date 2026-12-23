@@ -18,28 +18,36 @@ use crate::object::*;
 use crate::ossl::common::extract_public_key;
 use crate::ossl::eddsa::EddsaOperation;
 
+static EDDSA_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_EDDSA,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: MIN_EC_EDWARDS_SIZE_BITS as CK_ULONG,
+        ulMaxKeySize: MAX_EC_EDWARDS_SIZE_BITS as CK_ULONG,
+        flags: CKF_SIGN | CKF_VERIFY | COMMON_CKF_EC_FLAGS,
+    },
+    key_sizes_kind: KeySizeKind::Bits,
+    key_type: Some(CKK_EC_EDWARDS),
+};
+
+static EDDSA_KEY_GEN_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_EC_EDWARDS_KEY_PAIR_GEN,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: MIN_EC_EDWARDS_SIZE_BITS as CK_ULONG,
+        ulMaxKeySize: MAX_EC_EDWARDS_SIZE_BITS as CK_ULONG,
+        flags: CKF_GENERATE_KEY_PAIR | COMMON_CKF_EC_FLAGS,
+    },
+    key_sizes_kind: KeySizeKind::Bits,
+    key_type: Some(CKK_EC_EDWARDS),
+};
+
 /// Object that holds Mechanisms for EDDSA
 static EDDSA_MECHS: LazyLock<[Box<dyn Mechanism>; 2]> = LazyLock::new(|| {
     [
         Box::new(EddsaMechanism {
-            minfo: MechanismInfo::new(
-                CKM_EDDSA,
-                MIN_EC_EDWARDS_SIZE_BITS,
-                MAX_EC_EDWARDS_SIZE_BITS,
-                CKF_SIGN | CKF_VERIFY | COMMON_CKF_EC_FLAGS,
-                KeySizeKind::Bits,
-                Some(CKK_EC_EDWARDS),
-            ),
+            mechinfo: &EDDSA_MECHINFO,
         }),
         Box::new(EddsaMechanism {
-            minfo: MechanismInfo::new(
-                CKM_EC_EDWARDS_KEY_PAIR_GEN,
-                MIN_EC_EDWARDS_SIZE_BITS,
-                MAX_EC_EDWARDS_SIZE_BITS,
-                CKF_GENERATE_KEY_PAIR | COMMON_CKF_EC_FLAGS,
-                KeySizeKind::Bits,
-                Some(CKK_EC_EDWARDS),
-            ),
+            mechinfo: &EDDSA_KEY_GEN_MECHINFO,
         }),
     ]
 });
@@ -84,8 +92,7 @@ static PRIVATE_KEY_FACTORY: LazyLock<Box<dyn ObjectFactory>> =
 /// Registers all EdDSA related mechanisms and key factories
 pub fn register(mechs: &mut Mechanisms, ot: &mut ObjectFactories) {
     for mbox in &(*EDDSA_MECHS) {
-        let mtype = (*mbox).mechinfo().mech_type();
-        mechs.add_mechanism(mtype, mbox);
+        mechs.add_mechanism((*mbox).mechinfo().mech_type, mbox);
     }
     ot.add_factory(
         ObjectType::new(CKO_PUBLIC_KEY, CKK_EC_EDWARDS),
@@ -334,12 +341,12 @@ impl PrivKeyFactory for EDDSAPrivFactory {}
 /// Object that represents EdDSA related mechanisms
 #[derive(Debug)]
 struct EddsaMechanism {
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl Mechanism for EddsaMechanism {
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        self.mechinfo
     }
 
     fn sign_new(
@@ -347,6 +354,9 @@ impl Mechanism for EddsaMechanism {
         mech: &CK_MECHANISM,
         key: &Object,
     ) -> Result<Box<dyn Sign>> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_SIGN != CKF_SIGN {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -354,7 +364,11 @@ impl Mechanism for EddsaMechanism {
             Ok(_) => (),
             Err(e) => return Err(e),
         }
-        Ok(Box::new(EddsaOperation::sign_new(mech, key, &self.info())?))
+        Ok(Box::new(EddsaOperation::sign_new(
+            mech,
+            key,
+            self.mechinfo,
+        )?))
     }
 
     fn verify_new(
@@ -362,6 +376,9 @@ impl Mechanism for EddsaMechanism {
         mech: &CK_MECHANISM,
         key: &Object,
     ) -> Result<Box<dyn Verify>> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_VERIFY != CKF_VERIFY {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -372,7 +389,7 @@ impl Mechanism for EddsaMechanism {
         Ok(Box::new(EddsaOperation::verify_new(
             mech,
             key,
-            &self.info(),
+            self.mechinfo,
         )?))
     }
 
@@ -382,6 +399,9 @@ impl Mechanism for EddsaMechanism {
         key: &Object,
         signature: &[u8],
     ) -> Result<Box<dyn VerifySignature>> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_VERIFY != CKF_VERIFY {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -392,7 +412,7 @@ impl Mechanism for EddsaMechanism {
         Ok(Box::new(EddsaOperation::verify_signature_new(
             mech,
             key,
-            &self.info(),
+            self.mechinfo,
             signature,
         )?))
     }
@@ -403,6 +423,9 @@ impl Mechanism for EddsaMechanism {
         pubkey_template: &[CK_ATTRIBUTE],
         prikey_template: &[CK_ATTRIBUTE],
     ) -> Result<(Object, Object)> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         let mut pubkey =
             PUBLIC_KEY_FACTORY.as_key_factory()?.create_key_object(
                 pubkey_template,

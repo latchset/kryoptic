@@ -114,7 +114,7 @@ struct AesParams {
 #[derive(Debug)]
 pub struct AesOperation {
     /// The specific AES mechanism being used (e.g., CKM_AES_CBC_PAD).
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// The operation type flags (CKF_ENCRYPT, CKF_DECRYPT, etc.).
     op: CK_FLAGS,
     /// The wrapped AES key being used.
@@ -573,6 +573,7 @@ impl AesOperation {
     /// Encryption/Decryption Operation initialization helper
     fn cipher_new(
         mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
         key: &Object,
         op_flag: CK_FLAGS,
     ) -> Result<AesOperation> {
@@ -597,7 +598,7 @@ impl AesOperation {
 
         #[allow(unused_mut)]
         let mut op = AesOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             op: op_flag,
             key: aeskey,
             params: params,
@@ -611,7 +612,9 @@ impl AesOperation {
         };
 
         #[cfg(feature = "fips")]
-        if op.mech == CKM_AES_GCM || op.mech == CKM_AES_CCM {
+        if op.mechinfo.mech_type == CKM_AES_GCM
+            || op.mechinfo.mech_type == CKM_AES_CCM
+        {
             op.fips_approval_aead()?;
         }
 
@@ -621,27 +624,30 @@ impl AesOperation {
     /// Instantiates a new Encryption AES Operation
     pub fn encrypt_new(
         mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
         key: &Object,
     ) -> Result<AesOperation> {
-        Self::cipher_new(mech, key, CKF_ENCRYPT)
+        Self::cipher_new(mech, mechinfo, key, CKF_ENCRYPT)
     }
 
     /// Instantiates a new Decryption AES Operation
     pub fn decrypt_new(
         mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
         key: &Object,
     ) -> Result<AesOperation> {
-        Self::cipher_new(mech, key, CKF_DECRYPT)
+        Self::cipher_new(mech, mechinfo, key, CKF_DECRYPT)
     }
 
     /// Instantiates a new AES Key-Wrap Operation
     pub(crate) fn wrap(
         mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
         wrapping_key: &Object,
         mut keydata: SecVec,
         output: &mut [u8],
     ) -> Result<usize> {
-        let mut op = Self::cipher_new(mech, wrapping_key, CKF_WRAP)?;
+        let mut op = Self::cipher_new(mech, mechinfo, wrapping_key, CKF_WRAP)?;
 
         match mech.mechanism {
             CKM_AES_CBC | CKM_AES_ECB => {
@@ -688,10 +694,12 @@ impl AesOperation {
     /// Instantiates a new AES Key-Unwrap Operation
     pub(crate) fn unwrap(
         mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
         wrapping_key: &Object,
         data: &[u8],
     ) -> Result<SecVec> {
-        let mut op = Self::cipher_new(mech, wrapping_key, CKF_UNWRAP)?;
+        let mut op =
+            Self::cipher_new(mech, mechinfo, wrapping_key, CKF_UNWRAP)?;
         let mut result = SecVec::sized(data.len());
         let outlen = match op.decrypt(data, &mut result) {
             Ok(n) => n,
@@ -747,7 +755,7 @@ impl AesOperation {
             zeromem(&mut self.params.iv.buf);
             zeromem(&mut self.params.aad);
         }
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_AES_CCM => {
                 let params = cast_params::<CK_CCM_MESSAGE_PARAMS>(
                     parameter,
@@ -911,7 +919,7 @@ impl AesOperation {
         parameter: CK_VOID_PTR,
         parameter_len: CK_ULONG,
     ) -> Result<CK_BYTE_PTR> {
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_AES_CCM => {
                 let params = cast_params::<CK_CCM_MESSAGE_PARAMS>(
                     parameter,
@@ -980,11 +988,11 @@ impl AesOperation {
 
     /// Instantiates a Messaged Based encryption operation
     pub fn msg_encrypt_init(
-        mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
         key: &Object,
     ) -> Result<AesOperation> {
         Ok(AesOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             op: CKF_MESSAGE_ENCRYPT,
             key: object_to_raw_key(key)?,
             /* params are not set until later */
@@ -1027,7 +1035,7 @@ impl AesOperation {
         self.state = OpIntState::Updated;
 
         self.ctx = Some(Self::cipher_initialize(
-            self.mech,
+            self.mechinfo.mech_type,
             &mut self.params,
             &self.key,
             true,
@@ -1049,11 +1057,11 @@ impl AesOperation {
 
     /// Instantiates a messaged-based decryption operation
     pub fn msg_decrypt_init(
-        mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
         key: &Object,
     ) -> Result<AesOperation> {
         Ok(AesOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             op: CKF_MESSAGE_DECRYPT,
             key: object_to_raw_key(key)?,
             /* params are not set until later */
@@ -1096,7 +1104,7 @@ impl AesOperation {
         self.state = OpIntState::Updated;
 
         self.ctx = Some(Self::cipher_initialize(
-            self.mech,
+            self.mechinfo.mech_type,
             &mut self.params,
             &self.key,
             false,
@@ -1122,7 +1130,7 @@ impl AesOperation {
         /* For AEAD we handle indicators directly because OpenSSL has an
          * inflexible API that provides incorrect answers when we
          * generate the IV outside of that code */
-        if self.mech == CKM_AES_GCM {
+        if self.mechinfo.mech_type == CKM_AES_GCM {
             /* The IV size must be 12 in FIPS mode for GCM */
             if self.params.iv.buf.len() != 12 {
                 self.fips_approval.set(false);
@@ -1170,7 +1178,7 @@ impl AesOperation {
                 }
                 _ => return Err(self.op_err(CKR_GENERAL_ERROR)),
             }
-        } else if self.mech == CKM_AES_CCM {
+        } else if self.mechinfo.mech_type == CKM_AES_CCM {
             /* CCM nonce does not have GCM IV generation requirements */
             match self.op {
                 CKF_ENCRYPT | CKF_DECRYPT | CKF_WRAP | CKF_UNWRAP
@@ -1198,8 +1206,8 @@ impl AesOperation {
 }
 
 impl MechOperation for AesOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -1241,7 +1249,7 @@ impl Encryption for AesOperation {
 
         let mut outlen = self.encryption_len(plain.len(), false)?;
         let mut ctr_pos = None;
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_AES_CTS => {
                 if plain.len() < AES_BLOCK_SIZE {
                     return Err(self.op_err(CKR_DATA_LEN_RANGE));
@@ -1309,7 +1317,7 @@ impl Encryption for AesOperation {
         let mut cipher_offset = 0;
         let mut plain_offset = 0;
         let mut plain_end = plain.len();
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_AES_CCM => {
                 if self.params.datalen == 0 {
                     /* A zero-length CCM message (AAD-only, no payload) never
@@ -1436,7 +1444,7 @@ impl Encryption for AesOperation {
     fn encrypt_final(&mut self, cipher: &mut [u8]) -> Result<usize> {
         match self.state {
             OpIntState::Updated => (),
-            OpIntState::Initialized => match self.mech {
+            OpIntState::Initialized => match self.mechinfo.mech_type {
                 CKM_AES_GCM | CKM_AES_CCM | CKM_AES_CBC_PAD => (),
                 _ => return Err(CKR_OPERATION_NOT_INITIALIZED)?,
             },
@@ -1454,7 +1462,7 @@ impl Encryption for AesOperation {
         self.fips_approval.clear();
 
         let mut outlen = 0;
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_AES_CCM => {
                 if self.buffer.len() > 0
                     || (self.state == OpIntState::Initialized
@@ -1577,7 +1585,7 @@ impl Encryption for AesOperation {
     /// mode of operation.
     fn encryption_len(&mut self, data_len: usize, fin: bool) -> Result<usize> {
         let outlen = if fin {
-            match self.mech {
+            match self.mechinfo.mech_type {
                 CKM_AES_CCM => {
                     if data_len + self.buffer.len() > self.params.datalen {
                         return Err(self.op_err(CKR_DATA_LEN_RANGE));
@@ -1646,7 +1654,7 @@ impl Encryption for AesOperation {
                 _ => return Err(self.op_err(CKR_GENERAL_ERROR)),
             }
         } else {
-            match self.mech {
+            match self.mechinfo.mech_type {
                 CKM_AES_CCM => self.params.datalen + self.params.taglen,
                 CKM_AES_GCM => data_len + self.params.taglen,
                 CKM_AES_CTR | CKM_AES_CTS => data_len,
@@ -1710,7 +1718,7 @@ impl Decryption for AesOperation {
             return Err(CKR_OPERATION_NOT_INITIALIZED)?;
         }
 
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_AES_CTS => {
                 if cipher.len() < AES_BLOCK_SIZE {
                     return Err(self.op_err(CKR_ENCRYPTED_DATA_LEN_RANGE));
@@ -1744,7 +1752,7 @@ impl Decryption for AesOperation {
         }
 
         let mut ctr_pos = None;
-        let outlen = match self.mech {
+        let outlen = match self.mechinfo.mech_type {
             CKM_AES_CCM => {
                 let needlen = self.params.datalen + self.params.taglen;
                 /* This should allow smaller plain length to update
@@ -1808,7 +1816,7 @@ impl Decryption for AesOperation {
         let mut plain_offset = 0;
         let mut cipher_offset = 0;
         let mut cipher_end = cipher.len();
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_AES_CCM => {
                 let needlen = self.params.datalen + self.params.taglen;
                 let cbuf = if cipher_end < needlen {
@@ -1907,7 +1915,7 @@ impl Decryption for AesOperation {
                          * block it was given, so the first block may not
                          * produce any output yet */
                         if plain_offset != AES_BLOCK_SIZE
-                            && !(self.mech == CKM_AES_CBC_PAD
+                            && !(self.mechinfo.mech_type == CKM_AES_CBC_PAD
                                 && plain_offset == 0)
                         {
                             return Err(self.op_err(CKR_DEVICE_ERROR));
@@ -1974,7 +1982,7 @@ impl Decryption for AesOperation {
                     &cipher[cipher_offset..cipher_end],
                     &mut plain[plain_offset..],
                 )
-                .or_else(|_| match self.mech {
+                .or_else(|_| match self.mechinfo.mech_type {
                     CKM_AES_KEY_WRAP
                     | CKM_AES_KEY_WRAP_KWP
                     | CKM_AES_KEY_WRAP_PKCS7 => {
@@ -1990,7 +1998,7 @@ impl Decryption for AesOperation {
             self.ctr_rem = rem;
         }
 
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_AES_KEY_WRAP_KWP => {
                 if cipher.len() > plain.len() {
                     if plain_offset > plain.len() {
@@ -2073,7 +2081,7 @@ impl Decryption for AesOperation {
         self.fips_approval.clear();
 
         let mut outlen = 0;
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_AES_CCM => {
                 if self.buffer.len() > 0 {
                     return Err(self.op_err(CKR_ENCRYPTED_DATA_LEN_RANGE))?;
@@ -2174,7 +2182,7 @@ impl Decryption for AesOperation {
     /// mode of operation.
     fn decryption_len(&mut self, data_len: usize, fin: bool) -> Result<usize> {
         let outlen = if fin {
-            match self.mech {
+            match self.mechinfo.mech_type {
                 CKM_AES_GCM => {
                     if self.buffer.len() + data_len < self.params.taglen {
                         return Err(self.op_err(CKR_ENCRYPTED_DATA_LEN_RANGE));
@@ -2244,7 +2252,7 @@ impl Decryption for AesOperation {
                 _ => return Err(self.op_err(CKR_GENERAL_ERROR)),
             }
         } else {
-            match self.mech {
+            match self.mechinfo.mech_type {
                 CKM_AES_CCM => {
                     /* Match decrypt_update(), which asks for the whole
                      * plaintext on every call and returns it only once
@@ -2344,7 +2352,7 @@ impl MsgEncryption for AesOperation {
         }
         let _ = self.check_msg_params(param, paramlen)?;
 
-        if self.mech == CKM_AES_CCM {
+        if self.mechinfo.mech_type == CKM_AES_CCM {
             if self.params.datalen > MAX_CCM_BUF {
                 return Err(self.op_err(CKR_DATA_LEN_RANGE));
             }
@@ -2401,7 +2409,7 @@ impl MsgEncryption for AesOperation {
         #[cfg(feature = "fips")]
         self.fips_approval.clear();
 
-        if self.mech == CKM_AES_CCM {
+        if self.mechinfo.mech_type == CKM_AES_CCM {
             if plain.len() + self.buffer.len() != self.params.datalen {
                 return Err(self.op_err(CKR_DATA_LEN_RANGE));
             }
@@ -2413,7 +2421,7 @@ impl MsgEncryption for AesOperation {
 
         let tagptr = self.check_msg_params(param, paramlen)?;
 
-        let outlen = match self.mech {
+        let outlen = match self.mechinfo.mech_type {
             CKM_AES_CCM => {
                 let pbuf = if plain.len() < self.params.datalen {
                     self.buffer.extend_from_slice(plain);
@@ -2474,7 +2482,7 @@ impl MsgEncryption for AesOperation {
         if self.state == OpIntState::Finalized {
             return Err(CKR_OPERATION_NOT_INITIALIZED)?;
         }
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_AES_CCM => {
                 if fin {
                     /* CCM is one-shot in OpenSSL: nothing is written to the
@@ -2549,7 +2557,7 @@ impl MsgDecryption for AesOperation {
         }
         let _ = self.check_msg_params(param, paramlen)?;
 
-        if self.mech == CKM_AES_CCM {
+        if self.mechinfo.mech_type == CKM_AES_CCM {
             if self.params.datalen > MAX_CCM_BUF {
                 return Err(self.op_err(CKR_ENCRYPTED_DATA_LEN_RANGE));
             }
@@ -2608,7 +2616,7 @@ impl MsgDecryption for AesOperation {
         #[cfg(feature = "fips")]
         self.fips_approval.clear();
 
-        if self.mech == CKM_AES_CCM {
+        if self.mechinfo.mech_type == CKM_AES_CCM {
             if cipher.len() + self.buffer.len() != self.params.datalen {
                 return Err(self.op_err(CKR_ENCRYPTED_DATA_LEN_RANGE));
             }
@@ -2630,7 +2638,7 @@ impl MsgDecryption for AesOperation {
             return Err(self.op_err(CKR_GENERAL_ERROR));
         }
 
-        let outlen = match self.mech {
+        let outlen = match self.mechinfo.mech_type {
             CKM_AES_CCM => {
                 let cbuf = if cipher.len() < self.params.datalen {
                     self.buffer.extend_from_slice(cipher);
@@ -2695,7 +2703,7 @@ impl MsgDecryption for AesOperation {
         if self.state == OpIntState::Finalized {
             return Err(CKR_OPERATION_NOT_INITIALIZED)?;
         }
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_AES_CCM => {
                 // See the identical comment in msg_encryption_len: CCM is
                 // one-shot in OpenSSL, nothing is written to the plaintext
@@ -2725,7 +2733,7 @@ impl MsgDecryption for AesOperation {
 #[derive(Debug)]
 pub struct AesCmacOperation {
     /// The specific CMAC mechanism being used.
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// Enum indicating the internal operation state.
     state: OpIntState,
     /// The OsslMac context
@@ -2747,6 +2755,7 @@ impl AesCmacOperation {
     /// Initializes and returns a CMAC operation
     pub fn init(
         mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
         key: &Object,
         signature: Option<&[u8]>,
     ) -> Result<AesCmacOperation> {
@@ -2786,7 +2795,7 @@ impl AesCmacOperation {
         fips_approval.update();
 
         Ok(AesCmacOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             ctx: ctx,
             maclen: maclen,
@@ -2892,8 +2901,8 @@ impl AesCmacOperation {
 }
 
 impl MechOperation for AesCmacOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -3008,7 +3017,7 @@ impl VerifySignature for AesCmacOperation {
 #[derive(Debug)]
 pub struct AesMacOperation {
     /// The specific MAC mechanism being used.
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// Enum indicating the internal operation state.
     state: OpIntState,
     /// Buffer to hold one full block of data, will be padded
@@ -3044,6 +3053,7 @@ impl AesMacOperation {
     /// Initializes and returns a MAC operation
     pub fn init(
         mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
         key: &Object,
         signature: Option<&[u8]>,
     ) -> Result<AesMacOperation> {
@@ -3067,7 +3077,7 @@ impl AesMacOperation {
         };
         let iv = [0u8; AES_BLOCK_SIZE];
         Ok(AesMacOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             padbuf: [0; AES_BLOCK_SIZE],
             padlen: 0,
@@ -3079,6 +3089,7 @@ impl AesMacOperation {
                     pParameter: void_ptr!(iv.as_ptr()),
                     ulParameterLen: iv.len() as CK_ULONG,
                 },
+                &AES_CBC_MECHINFO,
                 key,
             )?,
             #[cfg(feature = "fips")]
@@ -3206,8 +3217,8 @@ impl AesMacOperation {
 }
 
 impl MechOperation for AesMacOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {

@@ -263,7 +263,7 @@ impl SlhDsaParams {
 #[derive(Debug)]
 pub struct SlhDsaOperation {
     /// The specific SLH-DSA mechanism being used.
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// Enum indicating the internal operation state.
     state: OpIntState,
     requires_login: bool,
@@ -283,8 +283,8 @@ pub struct SlhDsaOperation {
 }
 
 impl MechOperation for SlhDsaOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -316,6 +316,7 @@ impl SlhDsaOperation {
     /// used.
     pub fn sigver_new(
         mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
         key: &Object,
         flag: CK_FLAGS,
         signature: Option<&[u8]>,
@@ -355,7 +356,7 @@ impl SlhDsaOperation {
         )?;
 
         let mut op = SlhDsaOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             requires_login: key.always_auth(),
             params: params,
@@ -423,7 +424,7 @@ impl SlhDsaOperation {
          *   HashSLH-DSA at all, so we always store the signature
          *   to provide it later to message_verify()
          */
-        if self.mech == CKM_SLH_DSA {
+        if self.mechinfo.mech_type == CKM_SLH_DSA {
             self.sigctx.set_signature(signature)?;
         } else {
             self.signature = Some(signature.to_vec())
@@ -550,7 +551,7 @@ impl SlhDsaOperation {
         if self.state != OpIntState::Initialized {
             return Err(CKR_OPERATION_NOT_INITIALIZED)?;
         }
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_HASH_SLH_DSA => {
                 self.state = OpIntState::Finalized;
 
@@ -584,7 +585,7 @@ impl SlhDsaOperation {
             OpIntState::Updated => (),
             OpIntState::Initialized => {
                 /* CKM_HASH_SLH_DSA is single-part only */
-                if self.mech == CKM_HASH_SLH_DSA {
+                if self.mechinfo.mech_type == CKM_HASH_SLH_DSA {
                     self.state = OpIntState::Finalized;
                     return Err(CKR_OPERATION_NOT_INITIALIZED)?;
                 }
@@ -595,7 +596,7 @@ impl SlhDsaOperation {
         #[cfg(feature = "fips")]
         self.fips_approval.clear();
 
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_SLH_DSA => match self.sigctx.update(data) {
                 Ok(()) => (),
                 Err(e) => {
@@ -632,7 +633,7 @@ impl SlhDsaOperation {
             OpIntState::Initialized => {
                 self.state = OpIntState::Finalized;
                 /* CKM_HASH_SLH_DSA is single-part only */
-                if self.mech == CKM_HASH_SLH_DSA {
+                if self.mechinfo.mech_type == CKM_HASH_SLH_DSA {
                     return Err(CKR_OPERATION_NOT_INITIALIZED)?;
                 }
             }
@@ -641,7 +642,7 @@ impl SlhDsaOperation {
         #[cfg(feature = "fips")]
         self.fips_approval.clear();
 
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_SLH_DSA => self.sigctx.verify_final(signature)?,
             CKM_HASH_SLH_DSA_SHA224
             | CKM_HASH_SLH_DSA_SHA256
@@ -670,7 +671,7 @@ impl Sign for SlhDsaOperation {
         if self.state != OpIntState::Initialized {
             return Err(CKR_OPERATION_NOT_INITIALIZED)?;
         }
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_HASH_SLH_DSA => {
                 self.state = OpIntState::Finalized;
 
@@ -705,7 +706,7 @@ impl Sign for SlhDsaOperation {
             OpIntState::Updated => (),
             OpIntState::Initialized => {
                 /* CKM_HASH_SLH_DSA is single-part only */
-                if self.mech == CKM_HASH_SLH_DSA {
+                if self.mechinfo.mech_type == CKM_HASH_SLH_DSA {
                     self.state = OpIntState::Finalized;
                     return Err(CKR_OPERATION_NOT_INITIALIZED)?;
                 }
@@ -716,7 +717,7 @@ impl Sign for SlhDsaOperation {
         #[cfg(feature = "fips")]
         self.fips_approval.clear();
 
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_SLH_DSA => match self.sigctx.update(data) {
                 Ok(()) => (),
                 Err(e) => {
@@ -750,7 +751,7 @@ impl Sign for SlhDsaOperation {
             OpIntState::Initialized => {
                 self.state = OpIntState::Finalized;
                 /* CKM_HASH_SLH_DSA is single-part only */
-                if self.mech == CKM_HASH_SLH_DSA {
+                if self.mechinfo.mech_type == CKM_HASH_SLH_DSA {
                     return Err(CKR_OPERATION_NOT_INITIALIZED)?;
                 }
             }
@@ -759,7 +760,7 @@ impl Sign for SlhDsaOperation {
         #[cfg(feature = "fips")]
         self.fips_approval.clear();
 
-        let siglen = match self.mech {
+        let siglen = match self.mechinfo.mech_type {
             CKM_SLH_DSA => self.sigctx.sign_final(signature)?,
             CKM_HASH_SLH_DSA_SHA224
             | CKM_HASH_SLH_DSA_SHA256
