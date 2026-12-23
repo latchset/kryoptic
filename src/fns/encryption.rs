@@ -843,7 +843,6 @@ fn encrypt_message_begin(
 ) -> Result<()> {
     let rstate = STATE.rlock()?;
     let mut session = rstate.get_session_mut(s_handle)?;
-    let slot_id = session.get_slot_id();
 
     #[cfg(feature = "fips")]
     session.reset_fips_indicator();
@@ -861,12 +860,7 @@ fn encrypt_message_begin(
     let alen =
         usize::try_from(associated_data_len).map_err(|_| CKR_ARGUMENTS_BAD)?;
 
-    let mech = {
-        let token = rstate.get_token_from_slot_mut(slot_id)?;
-        let mechanism = operation.mechanism()?;
-        token.get_mechanisms().get(mechanism)?
-    };
-    if mech.info().flags & CKF_MULTI_MESSAGE == 0 {
+    if operation.mechinfo()?.info.flags & CKF_MULTI_MESSAGE == 0 {
         return Err(CKR_MECHANISM_INVALID)?;
     }
 
@@ -1248,7 +1242,6 @@ fn decrypt_message_begin(
 ) -> Result<()> {
     let rstate = STATE.rlock()?;
     let mut session = rstate.get_session_mut(s_handle)?;
-    let slot_id = session.get_slot_id();
 
     #[cfg(feature = "fips")]
     session.reset_fips_indicator();
@@ -1266,12 +1259,7 @@ fn decrypt_message_begin(
     let alen =
         usize::try_from(associated_data_len).map_err(|_| CKR_ARGUMENTS_BAD)?;
 
-    let mech = {
-        let token = rstate.get_token_from_slot_mut(slot_id)?;
-        let mechanism = operation.mechanism()?;
-        token.get_mechanisms().get(mechanism)?
-    };
-    if mech.info().flags & CKF_MULTI_MESSAGE == 0 {
+    if operation.mechinfo()?.info.flags & CKF_MULTI_MESSAGE == 0 {
         return Err(CKR_MECHANISM_INVALID)?;
     }
 
