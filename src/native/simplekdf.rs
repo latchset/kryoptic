@@ -92,7 +92,7 @@ impl KeyInfo {
 #[derive(Debug)]
 pub struct SimpleKDFOperation {
     /// The specific PKCS#11 Simple KDF mechanism being used
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// Enum indicating the internal operation state.
     state: OpIntState,
     /// The additional key handle in CKM_CONCATENATE_BASE_AND_KEY
@@ -114,13 +114,16 @@ impl SimpleKDFOperation {
     /// Creates a new Simple KDF operation based on the provided mechanism
     ///
     /// Dispatches to specific constructors based on the mechanism type.
-    pub fn new(mech: &CK_MECHANISM) -> Result<SimpleKDFOperation> {
+    pub fn new(
+        mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
+    ) -> Result<SimpleKDFOperation> {
         match mech.mechanism {
             CKM_CONCATENATE_BASE_AND_KEY => {
                 let object_handle =
                     mech.get_parameters::<CK_OBJECT_HANDLE>()?;
                 Ok(SimpleKDFOperation {
-                    mech: mech.mechanism,
+                    mechinfo: mechinfo,
                     state: OpIntState::Initialized,
                     key_handle: Some([object_handle]),
                     key_info: None,
@@ -141,7 +144,7 @@ impl SimpleKDFOperation {
                     return Err(CKR_MECHANISM_PARAM_INVALID)?;
                 }
                 Ok(SimpleKDFOperation {
-                    mech: mech.mechanism,
+                    mechinfo: mechinfo,
                     state: OpIntState::Initialized,
                     key_handle: None,
                     key_info: None,
@@ -154,7 +157,7 @@ impl SimpleKDFOperation {
             CKM_EXTRACT_KEY_FROM_KEY => {
                 let params = mech.get_parameters::<CK_EXTRACT_PARAMS>()?;
                 Ok(SimpleKDFOperation {
-                    mech: mech.mechanism,
+                    mechinfo: mechinfo,
                     state: OpIntState::Initialized,
                     key_handle: None,
                     key_info: None,
@@ -171,8 +174,8 @@ impl SimpleKDFOperation {
 }
 
 impl MechOperation for SimpleKDFOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -273,10 +276,14 @@ impl Derive for SimpleKDFOperation {
             objfactories.get_obj_factory_from_key_template(tmpl.as_slice())?;
         let mut dkey = factory.as_key_factory()?.key_derive(
             tmpl.as_slice(),
-            KeyOrigin::Derive(self.mech, key, DerivePolicy::Inherited),
+            KeyOrigin::Derive(
+                self.mechinfo.mech_type,
+                key,
+                DerivePolicy::Inherited,
+            ),
         )?;
 
-        let other_data_len = match self.mech {
+        let other_data_len = match self.mechinfo.mech_type {
             CKM_CONCATENATE_BASE_AND_KEY => {
                 let another_key_info = match &self.key_info {
                     Some(k) => k,
@@ -342,7 +349,7 @@ impl Derive for SimpleKDFOperation {
             never_extractable,
         ))?;
 
-        let outlen = match self.mech {
+        let outlen = match self.mechinfo.mech_type {
             CKM_XOR_BASE_AND_DATA => {
                 std::cmp::min(base_key_info.value.len(), other_data_len)
             }
@@ -366,7 +373,7 @@ impl Derive for SimpleKDFOperation {
          * when extraction passes the end of the base key. Only bit_offset must
          * lie within the base key and keylen must not exceed the base key
          * length (so no bit is extracted twice). */
-        if self.mech == CKM_EXTRACT_KEY_FROM_KEY {
+        if self.mechinfo.mech_type == CKM_EXTRACT_KEY_FROM_KEY {
             let bit_offset =
                 self.bit_offset.ok_or(CKR_MECHANISM_PARAM_INVALID)?;
             let available_bits = CK_ULONG::try_from(base_key_info.value.len())?
@@ -391,7 +398,7 @@ impl Derive for SimpleKDFOperation {
          *     and must retain at least MIN_PROTECTED_DERIVE_LEN bytes (or
          *     the entire key if shorter). */
         if any_protected && policy != SimpleKdfPolicy::Legacy {
-            match self.mech {
+            match self.mechinfo.mech_type {
                 CKM_CONCATENATE_BASE_AND_KEY
                 | CKM_CONCATENATE_BASE_AND_DATA
                 | CKM_CONCATENATE_DATA_AND_BASE => {
@@ -423,7 +430,7 @@ impl Derive for SimpleKDFOperation {
         }
 
         let mut secret = SecVec::with_capacity(outlen);
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_CONCATENATE_BASE_AND_KEY => {
                 secret.extend_from_slice(&base_key_info.value);
                 if let Some(k) = &self.key_info {
@@ -570,6 +577,9 @@ const PUBKEY_ATTR_DEFAULTS: &[PubkeyAttrRule] = &[
 /// Represents a public key from private key derivation operation
 #[derive(Debug)]
 pub struct PubFromPrivOperation {
+    /// The specific PKCS#11 Simple KDF mechanism being used
+    mechinfo: &'static MechanismInfo,
+    /// Enum indicating the internal operation state.
     state: OpIntState,
     #[cfg(feature = "fips")]
     fips_approval: FipsApproval,
@@ -580,7 +590,10 @@ unsafe impl Sync for PubFromPrivOperation {}
 
 impl PubFromPrivOperation {
     /// Creates a new public key from private key derivation operation
-    pub fn new(mech: &CK_MECHANISM) -> Result<Self> {
+    pub fn new(
+        mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
+    ) -> Result<Self> {
         if mech.mechanism != CKM_PUB_KEY_FROM_PRIV_KEY {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -590,6 +603,7 @@ impl PubFromPrivOperation {
         }
 
         Ok(PubFromPrivOperation {
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             #[cfg(feature = "fips")]
             fips_approval: FipsApproval::init(),
@@ -598,8 +612,8 @@ impl PubFromPrivOperation {
 }
 
 impl MechOperation for PubFromPrivOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(CKM_PUB_KEY_FROM_PRIV_KEY)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {

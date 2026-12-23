@@ -142,7 +142,7 @@ fn get_cipher(mech: CK_MECHANISM_TYPE) -> Result<EncAlg> {
 pub struct ChaChaOperation {
     /// The specific mechanism being used (`CKM_CHACHA20` or
     /// `CKM_CHACHA20_POLY1305`).
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// The operation type flags (`CKF_ENCRYPT`, `CKF_MESSAGE_ENCRYPT`,
     /// etc.), distinguishing classic from message-mode operations that
     /// share this same struct.
@@ -210,6 +210,7 @@ impl ChaChaOperation {
     /// Instantiates a new Encryption ChaCha20/ChaCha20-Poly1305 Operation
     pub fn encrypt_new(
         mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
         key: &Object,
     ) -> Result<ChaChaOperation> {
         let params = init_params(mech)?;
@@ -217,7 +218,7 @@ impl ChaChaOperation {
         let ctx =
             Self::cipher_initialize(mech.mechanism, &params, &chachakey, true)?;
         Ok(ChaChaOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             op: CKF_ENCRYPT,
             key: chachakey,
             state: OpIntState::Initialized,
@@ -230,6 +231,7 @@ impl ChaChaOperation {
     /// Instantiates a new Decryption ChaCha20/ChaCha20-Poly1305 Operation
     pub fn decrypt_new(
         mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
         key: &Object,
     ) -> Result<ChaChaOperation> {
         let params = init_params(mech)?;
@@ -241,7 +243,7 @@ impl ChaChaOperation {
             false,
         )?;
         Ok(ChaChaOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             op: CKF_DECRYPT,
             key: chachakey,
             state: OpIntState::Initialized,
@@ -257,13 +259,14 @@ impl ChaChaOperation {
     /// its own nonce.
     pub fn msg_encrypt_init(
         mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
         key: &Object,
     ) -> Result<ChaChaOperation> {
         if mech.mechanism != CKM_CHACHA20_POLY1305 {
             return Err(CKR_MECHANISM_INVALID)?;
         }
         Ok(ChaChaOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             op: CKF_MESSAGE_ENCRYPT,
             key: object_to_raw_key(key)?,
             state: OpIntState::Initialized,
@@ -277,13 +280,14 @@ impl ChaChaOperation {
     /// (`C_MessageDecryptInit`).
     pub fn msg_decrypt_init(
         mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
         key: &Object,
     ) -> Result<ChaChaOperation> {
         if mech.mechanism != CKM_CHACHA20_POLY1305 {
             return Err(CKR_MECHANISM_INVALID)?;
         }
         Ok(ChaChaOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             op: CKF_MESSAGE_DECRYPT,
             key: object_to_raw_key(key)?,
             state: OpIntState::Initialized,
@@ -347,7 +351,7 @@ impl ChaChaOperation {
         };
 
         self.ctx = Some(Self::cipher_initialize(
-            self.mech,
+            self.mechinfo.mech_type,
             &chacha_params,
             &self.key,
             true,
@@ -379,7 +383,7 @@ impl ChaChaOperation {
         };
 
         self.ctx = Some(Self::cipher_initialize(
-            self.mech,
+            self.mechinfo.mech_type,
             &chacha_params,
             &self.key,
             false,
@@ -396,8 +400,8 @@ impl ChaChaOperation {
 }
 
 impl MechOperation for ChaChaOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -458,7 +462,11 @@ impl Encryption for ChaChaOperation {
             OpIntState::Updated => (),
             /* An empty message is valid for an AEAD: the tag over the
              * AAD alone can be requested right after C_EncryptInit */
-            OpIntState::Initialized if self.mech == CKM_CHACHA20_POLY1305 => (),
+            OpIntState::Initialized
+                if self.mechinfo.mech_type == CKM_CHACHA20_POLY1305 =>
+            {
+                ()
+            }
             _ => {
                 self.state = OpIntState::Finalized;
                 return Err(CKR_OPERATION_NOT_INITIALIZED)?;
@@ -470,7 +478,7 @@ impl Encryption for ChaChaOperation {
             None => return Err(self.op_err(CKR_GENERAL_ERROR)),
         };
 
-        let outlen = match self.mech {
+        let outlen = match self.mechinfo.mech_type {
             CKM_CHACHA20_POLY1305 => {
                 if cipher.len() < POLY1305_TAG_SIZE {
                     /* This is the only, non-fatal error */
@@ -501,7 +509,7 @@ impl Encryption for ChaChaOperation {
         if (data_len as u64) > self.rem_bytes {
             return Err(self.op_err(CKR_DATA_LEN_RANGE));
         }
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_CHACHA20 => Ok(data_len),
             CKM_CHACHA20_POLY1305 => data_len
                 .checked_add(POLY1305_TAG_SIZE)
@@ -542,7 +550,7 @@ impl Decryption for ChaChaOperation {
         }
         self.state = OpIntState::Updated;
 
-        let outlen = match self.mech {
+        let outlen = match self.mechinfo.mech_type {
             CKM_CHACHA20 => {
                 if (cipher.len() as u64) > self.rem_bytes {
                     return Err(self.op_err(CKR_ENCRYPTED_DATA_LEN_RANGE));
@@ -580,7 +588,7 @@ impl Decryption for ChaChaOperation {
         let mut plain_offset = 0;
         let mut cipher_offset = 0;
         let mut cipher_end = cipher.len();
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_CHACHA20_POLY1305 => {
                 /* the tag is appended at the end of the ciphertext,
                  * but we do not know how long the ciphertext is */
@@ -663,7 +671,7 @@ impl Decryption for ChaChaOperation {
         self.state = OpIntState::Finalized;
 
         let outlen = 0;
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_CHACHA20_POLY1305 => {
                 if self.buffer.len() != POLY1305_TAG_SIZE {
                     return Err(CKR_ENCRYPTED_DATA_LEN_RANGE)?;
@@ -689,7 +697,7 @@ impl Decryption for ChaChaOperation {
     /// ciphertext length.
     fn decryption_len(&mut self, data_len: usize, fin: bool) -> Result<usize> {
         let outlen = if fin {
-            match self.mech {
+            match self.mechinfo.mech_type {
                 CKM_CHACHA20_POLY1305 => {
                     let total_len =
                         self.buffer.len().checked_add(data_len).ok_or_else(
@@ -713,7 +721,7 @@ impl Decryption for ChaChaOperation {
                 _ => return Err(self.op_err(CKR_GENERAL_ERROR)),
             }
         } else {
-            match self.mech {
+            match self.mechinfo.mech_type {
                 CKM_CHACHA20_POLY1305 => {
                     let total_len =
                         self.buffer.len().checked_add(data_len).ok_or_else(

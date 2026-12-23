@@ -641,39 +641,19 @@ impl SecretKeyFactory for GenericSecretKeyFactory {
 #[derive(Debug)]
 pub struct GenericSecretKeyMechanism {
     /// Generic mechanism info
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl GenericSecretKeyMechanism {
     /// Instantiates a mechanism info for a specified symmetric key type
-    pub fn new(
-        mechanism: CK_MECHANISM_TYPE,
-        keytype: CK_KEY_TYPE,
-        min: usize,
-        max: usize,
-        kind: KeySizeKind,
-    ) -> GenericSecretKeyMechanism {
-        GenericSecretKeyMechanism {
-            minfo: MechanismInfo::new(
-                mechanism,
-                min,
-                max,
-                CKF_GENERATE,
-                kind,
-                Some(keytype),
-            ),
-        }
-    }
-
-    /// Returns the keytype associated with this mechanism
-    fn keytype(&self) -> CK_KEY_TYPE {
-        self.minfo.key_type().unwrap()
+    pub fn new(mechinfo: &'static MechanismInfo) -> GenericSecretKeyMechanism {
+        GenericSecretKeyMechanism { mechinfo: mechinfo }
     }
 }
 
 impl Mechanism for GenericSecretKeyMechanism {
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        self.mechinfo
     }
 
     /// Implements the Generic Secret Key Generation
@@ -688,18 +668,22 @@ impl Mechanism for GenericSecretKeyMechanism {
         _: &Mechanisms,
         _: &ObjectFactories,
     ) -> Result<Object> {
-        if mech.mechanism != self.minfo.mech_type() {
+        if mech.mechanism != self.mechinfo.mech_type {
             return Err(CKR_MECHANISM_INVALID)?;
         }
+        let key_type = match self.mechinfo.key_type {
+            Some(kt) => kt,
+            None => return Err(CKR_GENERAL_ERROR)?,
+        };
         let mut key = GENERIC_SECRET_FACTORY
             .as_key_factory()?
             .create_key_object(template, KeyOrigin::Generate(mech.mechanism))?;
         key.ensure_ulong(CKA_CLASS, CKO_SECRET_KEY)
             .map_err(|_| CKR_TEMPLATE_INCONSISTENT)?;
-        key.ensure_ulong(CKA_KEY_TYPE, self.keytype())
+        key.ensure_ulong(CKA_KEY_TYPE, key_type)
             .map_err(|_| CKR_TEMPLATE_INCONSISTENT)?;
         let mut key_len = key.get_attr_as_ulong(CKA_VALUE_LEN)?;
-        if self.minfo.key_sizes_kind() == KeySizeKind::Bits {
+        if self.mechinfo.key_sizes_kind == KeySizeKind::Bits {
             key_len *= 8;
         }
         if key_len < self.info().ulMinKeySize as CK_ULONG

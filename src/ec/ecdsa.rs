@@ -19,6 +19,45 @@ use crate::ossl::ecdsa::EcdsaOperation;
 
 use asn1;
 
+// ECDSA Mechanism Info structs
+macro_rules! ecdsa_mech_info {
+    ($name:ident, $mech_type:expr) => {
+        static $name: MechanismInfo = MechanismInfo {
+            mech_type: $mech_type,
+            info: CK_MECHANISM_INFO {
+                ulMinKeySize: MIN_EC_SIZE_BITS as CK_ULONG,
+                ulMaxKeySize: MAX_EC_SIZE_BITS as CK_ULONG,
+                flags: CKF_SIGN | CKF_VERIFY | COMMON_CKF_EC_FLAGS,
+            },
+            key_sizes_kind: KeySizeKind::Bits,
+            key_type: Some(CKK_EC),
+        };
+    };
+}
+
+ecdsa_mech_info!(ECDSA_MECHINFO, CKM_ECDSA);
+#[cfg(not(feature = "no_sha1"))]
+ecdsa_mech_info!(ECDSA_SHA1_MECHINFO, CKM_ECDSA_SHA1);
+ecdsa_mech_info!(ECDSA_SHA224_MECHINFO, CKM_ECDSA_SHA224);
+ecdsa_mech_info!(ECDSA_SHA256_MECHINFO, CKM_ECDSA_SHA256);
+ecdsa_mech_info!(ECDSA_SHA384_MECHINFO, CKM_ECDSA_SHA384);
+ecdsa_mech_info!(ECDSA_SHA512_MECHINFO, CKM_ECDSA_SHA512);
+ecdsa_mech_info!(ECDSA_SHA3_224_MECHINFO, CKM_ECDSA_SHA3_224);
+ecdsa_mech_info!(ECDSA_SHA3_256_MECHINFO, CKM_ECDSA_SHA3_256);
+ecdsa_mech_info!(ECDSA_SHA3_384_MECHINFO, CKM_ECDSA_SHA3_384);
+ecdsa_mech_info!(ECDSA_SHA3_512_MECHINFO, CKM_ECDSA_SHA3_512);
+
+static ECDSA_KEY_GEN_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_EC_KEY_PAIR_GEN,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: MIN_EC_SIZE_BITS as CK_ULONG,
+        ulMaxKeySize: MAX_EC_SIZE_BITS as CK_ULONG,
+        flags: CKF_GENERATE_KEY_PAIR | COMMON_CKF_EC_FLAGS,
+    },
+    key_sizes_kind: KeySizeKind::Bits,
+    key_type: Some(CKK_EC),
+};
+
 #[cfg(feature = "no_sha1")]
 const ECDSA_MECHS_LEN: usize = 10;
 #[cfg(not(feature = "no_sha1"))]
@@ -28,115 +67,38 @@ static ECDSA_MECHS: LazyLock<[Box<dyn Mechanism>; ECDSA_MECHS_LEN]> =
     LazyLock::new(|| {
         [
             Box::new(EcdsaMechanism {
-                minfo: MechanismInfo::new(
-                    CKM_ECDSA,
-                    MIN_EC_SIZE_BITS,
-                    MAX_EC_SIZE_BITS,
-                    CKF_SIGN | CKF_VERIFY | COMMON_CKF_EC_FLAGS,
-                    KeySizeKind::Bits,
-                    Some(CKK_EC),
-                ),
+                mechinfo: &ECDSA_MECHINFO,
             }),
             #[cfg(not(feature = "no_sha1"))]
             Box::new(EcdsaMechanism {
-                minfo: MechanismInfo::new(
-                    CKM_ECDSA_SHA1,
-                    MIN_EC_SIZE_BITS,
-                    MAX_EC_SIZE_BITS,
-                    CKF_SIGN | CKF_VERIFY | COMMON_CKF_EC_FLAGS,
-                    KeySizeKind::Bits,
-                    Some(CKK_EC),
-                ),
+                mechinfo: &ECDSA_SHA1_MECHINFO,
             }),
             Box::new(EcdsaMechanism {
-                minfo: MechanismInfo::new(
-                    CKM_ECDSA_SHA224,
-                    MIN_EC_SIZE_BITS,
-                    MAX_EC_SIZE_BITS,
-                    CKF_SIGN | CKF_VERIFY | COMMON_CKF_EC_FLAGS,
-                    KeySizeKind::Bits,
-                    Some(CKK_EC),
-                ),
+                mechinfo: &ECDSA_SHA224_MECHINFO,
             }),
             Box::new(EcdsaMechanism {
-                minfo: MechanismInfo::new(
-                    CKM_ECDSA_SHA256,
-                    MIN_EC_SIZE_BITS,
-                    MAX_EC_SIZE_BITS,
-                    CKF_SIGN | CKF_VERIFY | COMMON_CKF_EC_FLAGS,
-                    KeySizeKind::Bits,
-                    Some(CKK_EC),
-                ),
+                mechinfo: &ECDSA_SHA256_MECHINFO,
             }),
             Box::new(EcdsaMechanism {
-                minfo: MechanismInfo::new(
-                    CKM_ECDSA_SHA384,
-                    MIN_EC_SIZE_BITS,
-                    MAX_EC_SIZE_BITS,
-                    CKF_SIGN | CKF_VERIFY | COMMON_CKF_EC_FLAGS,
-                    KeySizeKind::Bits,
-                    Some(CKK_EC),
-                ),
+                mechinfo: &ECDSA_SHA384_MECHINFO,
             }),
             Box::new(EcdsaMechanism {
-                minfo: MechanismInfo::new(
-                    CKM_ECDSA_SHA512,
-                    MIN_EC_SIZE_BITS,
-                    MAX_EC_SIZE_BITS,
-                    CKF_SIGN | CKF_VERIFY | COMMON_CKF_EC_FLAGS,
-                    KeySizeKind::Bits,
-                    Some(CKK_EC),
-                ),
+                mechinfo: &ECDSA_SHA512_MECHINFO,
             }),
             Box::new(EcdsaMechanism {
-                minfo: MechanismInfo::new(
-                    CKM_ECDSA_SHA3_224,
-                    MIN_EC_SIZE_BITS,
-                    MAX_EC_SIZE_BITS,
-                    CKF_SIGN | CKF_VERIFY | COMMON_CKF_EC_FLAGS,
-                    KeySizeKind::Bits,
-                    Some(CKK_EC),
-                ),
+                mechinfo: &ECDSA_SHA3_224_MECHINFO,
             }),
             Box::new(EcdsaMechanism {
-                minfo: MechanismInfo::new(
-                    CKM_ECDSA_SHA3_256,
-                    MIN_EC_SIZE_BITS,
-                    MAX_EC_SIZE_BITS,
-                    CKF_SIGN | CKF_VERIFY | COMMON_CKF_EC_FLAGS,
-                    KeySizeKind::Bits,
-                    Some(CKK_EC),
-                ),
+                mechinfo: &ECDSA_SHA3_256_MECHINFO,
             }),
             Box::new(EcdsaMechanism {
-                minfo: MechanismInfo::new(
-                    CKM_ECDSA_SHA3_384,
-                    MIN_EC_SIZE_BITS,
-                    MAX_EC_SIZE_BITS,
-                    CKF_SIGN | CKF_VERIFY | COMMON_CKF_EC_FLAGS,
-                    KeySizeKind::Bits,
-                    Some(CKK_EC),
-                ),
+                mechinfo: &ECDSA_SHA3_384_MECHINFO,
             }),
             Box::new(EcdsaMechanism {
-                minfo: MechanismInfo::new(
-                    CKM_ECDSA_SHA3_512,
-                    MIN_EC_SIZE_BITS,
-                    MAX_EC_SIZE_BITS,
-                    CKF_SIGN | CKF_VERIFY | COMMON_CKF_EC_FLAGS,
-                    KeySizeKind::Bits,
-                    Some(CKK_EC),
-                ),
+                mechinfo: &ECDSA_SHA3_512_MECHINFO,
             }),
             Box::new(EcdsaMechanism {
-                minfo: MechanismInfo::new(
-                    CKM_EC_KEY_PAIR_GEN,
-                    MIN_EC_SIZE_BITS,
-                    MAX_EC_SIZE_BITS,
-                    CKF_GENERATE_KEY_PAIR | COMMON_CKF_EC_FLAGS,
-                    KeySizeKind::Bits,
-                    Some(CKK_EC),
-                ),
+                mechinfo: &ECDSA_KEY_GEN_MECHINFO,
             }),
         ]
     });
@@ -185,8 +147,7 @@ static PRIVATE_KEY_FACTORY: LazyLock<Box<dyn ObjectFactory>> =
 /// Registers all CKK_EC related mechanisms and key factories
 pub fn register(mechs: &mut Mechanisms, ot: &mut ObjectFactories) {
     for mbox in &(*ECDSA_MECHS) {
-        let mtype = (*mbox).mechinfo().mech_type();
-        mechs.add_mechanism(mtype, mbox);
+        mechs.add_mechanism((*mbox).mechinfo().mech_type, mbox);
     }
     ot.add_factory(
         ObjectType::new(CKO_PUBLIC_KEY, CKK_EC),
@@ -442,12 +403,12 @@ impl PrivKeyFactory for ECDSAPrivFactory {}
 /// Object that represents CKK_EC related mechanisms
 #[derive(Debug)]
 pub struct EcdsaMechanism {
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl Mechanism for EcdsaMechanism {
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        self.mechinfo
     }
 
     /// Initializes a signing operation using CKK_EC keys
@@ -463,7 +424,11 @@ impl Mechanism for EcdsaMechanism {
             Ok(_) => (),
             Err(e) => return Err(e),
         }
-        Ok(Box::new(EcdsaOperation::sign_new(mech, key, &self.info())?))
+        Ok(Box::new(EcdsaOperation::sign_new(
+            mech,
+            key,
+            self.mechinfo,
+        )?))
     }
 
     /// Initializes a verification operation using CKK_EC keys
@@ -482,7 +447,7 @@ impl Mechanism for EcdsaMechanism {
         Ok(Box::new(EcdsaOperation::verify_new(
             mech,
             key,
-            &self.info(),
+            self.mechinfo,
         )?))
     }
 
@@ -504,7 +469,7 @@ impl Mechanism for EcdsaMechanism {
         Ok(Box::new(EcdsaOperation::verify_signature_new(
             mech,
             key,
-            &self.info(),
+            self.mechinfo,
             signature,
         )?))
     }

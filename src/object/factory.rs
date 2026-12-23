@@ -1228,14 +1228,21 @@ static PROFILE_FACTORY: LazyLock<Box<dyn ObjectFactory>> =
 static MECHANISM_FACTORY: LazyLock<Box<dyn ObjectFactory>> =
     LazyLock::new(|| Box::new(MechanismFactory::new()));
 
+static GENERIC_SECRET_KEY_GEN_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_GENERIC_SECRET_KEY_GEN,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: MIN_GENERIC_SECRET_KEY_SIZE as CK_ULONG * 8,
+        ulMaxKeySize: MAX_GENERIC_SECRET_KEY_SIZE as CK_ULONG * 8,
+        flags: CKF_GENERATE,
+    },
+    key_sizes_kind: KeySizeKind::Bits,
+    key_type: Some(CKK_GENERIC_SECRET),
+};
+
 /// Object that holds Mechanisms for Generic Secrets
 static GENERIC_SECRET: LazyLock<Box<dyn Mechanism>> = LazyLock::new(|| {
     Box::new(GenericSecretKeyMechanism::new(
-        CKM_GENERIC_SECRET_KEY_GEN,
-        CKK_GENERIC_SECRET,
-        MIN_GENERIC_SECRET_KEY_SIZE * 8,
-        MAX_GENERIC_SECRET_KEY_SIZE * 8,
-        KeySizeKind::Bits,
+        &GENERIC_SECRET_KEY_GEN_MECHINFO,
     ))
 });
 

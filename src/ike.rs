@@ -24,7 +24,7 @@ use std::sync::LazyLock;
 use crate::attribute::{Attribute, CkAttrs};
 use crate::error::Result;
 use crate::hash::INVALID_HASH_SIZE;
-use crate::hmac::hmac_size;
+use crate::hmac::{hmac_mech_to_mechinfo, hmac_size};
 use crate::mechanism::{Derive, Mac, MechOperation, Mechanism, Mechanisms};
 use crate::misc::{bytes_to_vec, common_derive_key_object, zeromem, SecVec};
 use crate::native::hmac::HMACOperation;
@@ -32,48 +32,40 @@ use crate::object::{DerivePolicy, KeyOrigin, Object, ObjectFactories};
 use crate::pkcs11::*;
 use crate::session::OpIntState;
 
+macro_rules! ike_mech_info {
+    ($name:ident, $mech_type:expr) => {
+        static $name: MechanismInfo = MechanismInfo {
+            mech_type: $mech_type,
+            info: CK_MECHANISM_INFO {
+                ulMinKeySize: 0,
+                ulMaxKeySize: 0,
+                flags: CKF_DERIVE,
+            },
+            key_sizes_kind: KeySizeKind::Unused,
+            key_type: Some(CKK_GENERIC_SECRET),
+        };
+    };
+}
+
+ike_mech_info!(IKE_PRF_DERIVE_MECHINFO, CKM_IKE_PRF_DERIVE);
+ike_mech_info!(IKE1_PRF_DERIVE_MECHINFO, CKM_IKE1_PRF_DERIVE);
+ike_mech_info!(IKE1_EXTENDED_DERIVE_MECHINFO, CKM_IKE1_EXTENDED_DERIVE);
+ike_mech_info!(IKE2_PRF_PLUS_DERIVE_MECHINFO, CKM_IKE2_PRF_PLUS_DERIVE);
+
 /// Object that holds the Mechanism for the IKE-derive family
 static IKE_MECHS: LazyLock<[Box<dyn Mechanism>; 4]> = LazyLock::new(|| {
     [
         Box::new(IkeMechanism {
-            minfo: MechanismInfo::new(
-                CKM_IKE_PRF_DERIVE,
-                0,
-                0,
-                CKF_DERIVE,
-                KeySizeKind::Unused,
-                Some(CKK_GENERIC_SECRET),
-            ),
+            mechinfo: &IKE_PRF_DERIVE_MECHINFO,
         }),
         Box::new(IkeMechanism {
-            minfo: MechanismInfo::new(
-                CKM_IKE1_PRF_DERIVE,
-                0,
-                0,
-                CKF_DERIVE,
-                KeySizeKind::Unused,
-                Some(CKK_GENERIC_SECRET),
-            ),
+            mechinfo: &IKE1_PRF_DERIVE_MECHINFO,
         }),
         Box::new(IkeMechanism {
-            minfo: MechanismInfo::new(
-                CKM_IKE1_EXTENDED_DERIVE,
-                0,
-                0,
-                CKF_DERIVE,
-                KeySizeKind::Unused,
-                Some(CKK_GENERIC_SECRET),
-            ),
+            mechinfo: &IKE1_EXTENDED_DERIVE_MECHINFO,
         }),
         Box::new(IkeMechanism {
-            minfo: MechanismInfo::new(
-                CKM_IKE2_PRF_PLUS_DERIVE,
-                0,
-                0,
-                CKF_DERIVE,
-                KeySizeKind::Unused,
-                Some(CKK_GENERIC_SECRET),
-            ),
+            mechinfo: &IKE2_PRF_PLUS_DERIVE_MECHINFO,
         }),
     ]
 });
@@ -81,8 +73,7 @@ static IKE_MECHS: LazyLock<[Box<dyn Mechanism>; 4]> = LazyLock::new(|| {
 /// Registers all IKE-derive-family mechanisms
 pub fn register(mechs: &mut Mechanisms, _: &mut ObjectFactories) {
     for mbox in &(*IKE_MECHS) {
-        let mtype = (*mbox).mechinfo().mech_type();
-        mechs.add_mechanism(mtype, mbox);
+        mechs.add_mechanism((*mbox).mechinfo().mech_type, mbox);
     }
 }
 
@@ -189,26 +180,33 @@ fn ike_derive_setup(
 /// Object that represents the IKE-derive-family mechanism
 #[derive(Debug)]
 struct IkeMechanism {
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl Mechanism for IkeMechanism {
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        self.mechinfo
     }
 
     fn derive_operation(&self, mech: &CK_MECHANISM) -> Result<Box<dyn Derive>> {
+        if self.mechinfo.mech_type != mech.mechanism {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_DERIVE != CKF_DERIVE {
             return Err(CKR_MECHANISM_INVALID)?;
         }
         match mech.mechanism {
-            CKM_IKE_PRF_DERIVE => Ok(Box::new(IkePrfOperation::new(mech)?)),
-            CKM_IKE1_PRF_DERIVE => Ok(Box::new(Ike1PrfOperation::new(mech)?)),
+            CKM_IKE_PRF_DERIVE => {
+                Ok(Box::new(IkePrfOperation::new(mech, self.mechinfo)?))
+            }
+            CKM_IKE1_PRF_DERIVE => {
+                Ok(Box::new(Ike1PrfOperation::new(mech, self.mechinfo)?))
+            }
             CKM_IKE1_EXTENDED_DERIVE => {
-                Ok(Box::new(Ike1ExtendedOperation::new(mech)?))
+                Ok(Box::new(Ike1ExtendedOperation::new(mech, self.mechinfo)?))
             }
             CKM_IKE2_PRF_PLUS_DERIVE => {
-                Ok(Box::new(Ike2PrfPlusOperation::new(mech)?))
+                Ok(Box::new(Ike2PrfPlusOperation::new(mech, self.mechinfo)?))
             }
             _ => Err(CKR_MECHANISM_INVALID)?,
         }
@@ -265,6 +263,7 @@ fn check_ni_nr(
 /// exactly one PRF block long, regardless of any requested length.
 #[derive(Debug)]
 struct IkePrfOperation {
+    mechinfo: &'static MechanismInfo,
     state: OpIntState,
     prf: CK_MECHANISM_TYPE,
     prf_len: usize,
@@ -275,7 +274,10 @@ struct IkePrfOperation {
 }
 
 impl IkePrfOperation {
-    fn new(mech: &CK_MECHANISM) -> Result<IkePrfOperation> {
+    fn new(
+        mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
+    ) -> Result<IkePrfOperation> {
         let params = mech.get_parameters::<CK_IKE_PRF_DERIVE_PARAMS>()?;
         let data_as_key = params.bDataAsKey != CK_FALSE;
         let rekey = params.bRekey != CK_FALSE;
@@ -291,6 +293,7 @@ impl IkePrfOperation {
             CK_INVALID_HANDLE
         };
         Ok(IkePrfOperation {
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             prf: params.prfMechanism,
             prf_len: prf_len(params.prfMechanism)?,
@@ -319,8 +322,8 @@ impl Drop for IkePrfOperation {
 }
 
 impl MechOperation for IkePrfOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(CKM_IKE_PRF_DERIVE)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -384,14 +387,14 @@ impl Derive for IkePrfOperation {
         if self.data_as_key {
             // prf(Ni||Nr, inKey): Ni||Nr is the HMAC key, inKey is the data.
             let mut hmac = HMACOperation::internal(
-                self.prf,
+                hmac_mech_to_mechinfo(self.prf)?,
                 self.ni_nr.clone(),
                 self.prf_len,
             )?;
             prf(&mut hmac, &[key_bytes], &mut out)?;
         } else {
             let mut hmac = HMACOperation::internal(
-                self.prf,
+                hmac_mech_to_mechinfo(self.prf)?,
                 key_bytes.to_vec(),
                 self.prf_len,
             )?;
@@ -419,6 +422,7 @@ impl Derive for IkePrfOperation {
 /// block.
 #[derive(Debug)]
 struct Ike1PrfOperation {
+    mechinfo: &'static MechanismInfo,
     state: OpIntState,
     prf: CK_MECHANISM_TYPE,
     prf_len: usize,
@@ -431,7 +435,10 @@ struct Ike1PrfOperation {
 }
 
 impl Ike1PrfOperation {
-    fn new(mech: &CK_MECHANISM) -> Result<Ike1PrfOperation> {
+    fn new(
+        mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
+    ) -> Result<Ike1PrfOperation> {
         let params = mech.get_parameters::<CK_IKE1_PRF_DERIVE_PARAMS>()?;
         if params.hKeygxy == CK_INVALID_HANDLE {
             return Err(CKR_MECHANISM_PARAM_INVALID)?;
@@ -446,6 +453,7 @@ impl Ike1PrfOperation {
             CK_INVALID_HANDLE
         };
         Ok(Ike1PrfOperation {
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             prf: params.prfMechanism,
             prf_len: prf_len(params.prfMechanism)?,
@@ -477,8 +485,8 @@ impl Drop for Ike1PrfOperation {
 }
 
 impl MechOperation for Ike1PrfOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(CKM_IKE1_PRF_DERIVE)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -568,7 +576,7 @@ impl Derive for Ike1PrfOperation {
         }
         let key_bytes = key.get_attr_as_bytes(CKA_VALUE)?;
         let mut hmac = HMACOperation::internal(
-            self.prf,
+            hmac_mech_to_mechinfo(self.prf)?,
             key_bytes.to_vec(),
             self.prf_len,
         )?;
@@ -589,6 +597,7 @@ impl Derive for Ike1PrfOperation {
 /// there is no PRF-derived default length -- the caller must request one.
 #[derive(Debug)]
 struct Ike1ExtendedOperation {
+    mechinfo: &'static MechanismInfo,
     state: OpIntState,
     prf: CK_MECHANISM_TYPE,
     prf_len: usize,
@@ -598,7 +607,10 @@ struct Ike1ExtendedOperation {
 }
 
 impl Ike1ExtendedOperation {
-    fn new(mech: &CK_MECHANISM) -> Result<Ike1ExtendedOperation> {
+    fn new(
+        mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
+    ) -> Result<Ike1ExtendedOperation> {
         let params = mech.get_parameters::<CK_IKE1_EXTENDED_DERIVE_PARAMS>()?;
         let keygxy_handle = if params.bHasKeygxy != CK_FALSE {
             if params.hKeygxy == CK_INVALID_HANDLE {
@@ -609,6 +621,7 @@ impl Ike1ExtendedOperation {
             CK_INVALID_HANDLE
         };
         Ok(Ike1ExtendedOperation {
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             prf: params.prfMechanism,
             prf_len: prf_len(params.prfMechanism)?,
@@ -631,8 +644,8 @@ impl Drop for Ike1ExtendedOperation {
 }
 
 impl MechOperation for Ike1ExtendedOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(CKM_IKE1_EXTENDED_DERIVE)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -695,7 +708,7 @@ impl Derive for Ike1ExtendedOperation {
         let zero = [0u8];
 
         let mut hmac = HMACOperation::internal(
-            self.prf,
+            hmac_mech_to_mechinfo(self.prf)?,
             key_bytes.to_vec(),
             self.prf_len,
         )?;
@@ -751,6 +764,7 @@ impl Derive for Ike1ExtendedOperation {
 /// Like `CKM_IKE1_EXTENDED_DERIVE` there is no PRF-derived default length.
 #[derive(Debug)]
 struct Ike2PrfPlusOperation {
+    mechinfo: &'static MechanismInfo,
     state: OpIntState,
     prf: CK_MECHANISM_TYPE,
     prf_len: usize,
@@ -760,7 +774,10 @@ struct Ike2PrfPlusOperation {
 }
 
 impl Ike2PrfPlusOperation {
-    fn new(mech: &CK_MECHANISM) -> Result<Ike2PrfPlusOperation> {
+    fn new(
+        mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
+    ) -> Result<Ike2PrfPlusOperation> {
         let params = mech.get_parameters::<CK_IKE2_PRF_PLUS_DERIVE_PARAMS>()?;
         let seed_key_handle = if params.bHasSeedKey != CK_FALSE {
             if params.hSeedKey == CK_INVALID_HANDLE {
@@ -775,6 +792,7 @@ impl Ike2PrfPlusOperation {
             return Err(CKR_MECHANISM_PARAM_INVALID)?;
         }
         Ok(Ike2PrfPlusOperation {
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             prf: params.prfMechanism,
             prf_len: prf_len(params.prfMechanism)?,
@@ -797,8 +815,8 @@ impl Drop for Ike2PrfPlusOperation {
 }
 
 impl MechOperation for Ike2PrfPlusOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(CKM_IKE2_PRF_PLUS_DERIVE)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -859,7 +877,7 @@ impl Derive for Ike2PrfPlusOperation {
         let seed_data: Option<&[u8]> = self.seed_data.as_deref();
 
         let mut hmac = HMACOperation::internal(
-            self.prf,
+            hmac_mech_to_mechinfo(self.prf)?,
             key_bytes.to_vec(),
             self.prf_len,
         )?;

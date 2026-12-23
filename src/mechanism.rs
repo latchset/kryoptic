@@ -21,7 +21,7 @@ use crate::pkcs11::*;
 pub(crate) trait Mechanism: Debug + Send + Sync {
     /// Returns a reference to the mechanism info
     fn info(&self) -> &CK_MECHANISM_INFO {
-        self.mechinfo().info()
+        &self.mechinfo().info
     }
 
     fn mechinfo(&self) -> &MechanismInfo;
@@ -330,7 +330,7 @@ pub trait MechOperation: Debug + Send + Sync {
 
     /// Returns the mechanism associated with the operation
     #[allow(dead_code)]
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE>;
+    fn mechinfo(&self) -> Result<&MechanismInfo>;
 
     /// Functions to get size of buffer needed to save state
     fn state_size(&self) -> Result<usize> {
