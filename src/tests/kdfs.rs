@@ -1371,6 +1371,44 @@ fn test_pbkdf2_fips() {
     testtokn.finalize();
 }
 
+#[cfg(feature = "pbkdf2")]
+#[test]
+#[parallel]
+fn test_pbkdf2_zero_iterations() {
+    let mut testtokn =
+        TestToken::initialized("test_pbkdf2_zero_iterations", None);
+    let session = testtokn.get_session(false);
+
+    testtokn.login();
+
+    let salt = b"salt";
+    let password = b"password";
+    let params = CK_PKCS5_PBKD2_PARAMS2 {
+        saltSource: CKZ_DATA_SPECIFIED,
+        pSaltSourceData: void_ptr!(salt.as_ptr()),
+        ulSaltSourceDataLen: salt.len() as CK_ULONG,
+        iterations: 0,
+        prf: CKP_PKCS5_PBKD2_HMAC_SHA256,
+        pPrfData: std::ptr::null_mut(),
+        ulPrfDataLen: 0,
+        pPassword: password.as_ptr() as *const _ as *mut _,
+        ulPasswordLen: password.len() as CK_ULONG,
+    };
+
+    let ret = generate_key(
+        session,
+        CKM_PKCS5_PBKD2,
+        void_ptr!(&params),
+        sizeof!(CK_PKCS5_PBKD2_PARAMS2),
+        &[(CKA_KEY_TYPE, CKK_GENERIC_SECRET), (CKA_VALUE_LEN, 32)],
+        &[],
+        &[(CKA_SENSITIVE, false), (CKA_EXTRACTABLE, true)],
+    );
+    assert_eq!(ret.unwrap_err().rv(), CKR_MECHANISM_PARAM_INVALID);
+
+    testtokn.finalize();
+}
+
 #[cfg(feature = "sshkdf")]
 #[test]
 #[parallel]
