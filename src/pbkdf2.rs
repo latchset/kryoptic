@@ -134,6 +134,9 @@ impl Mechanism for PBKDF2Mechanism {
             _ => return Err(CKR_MECHANISM_PARAM_INVALID)?,
         };
         let iter = usize::try_from(params.iterations)?;
+        if iter == 0 {
+            return Err(CKR_MECHANISM_PARAM_INVALID)?;
+        }
 
         /* check early that we have key class and type defined */
         let factory =
