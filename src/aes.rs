@@ -681,6 +681,15 @@ impl Derive for AesKDFOperation<'_> {
         }
         self.state = OpIntState::Finalized;
         key.check_key_ops(CKO_SECRET_KEY, CKK_AES, CKA_DERIVE)?;
+        /* The derived key is the encryption of the provided data,
+         * so it cannot be longer than that data */
+        if let Some(idx) =
+            template.iter().position(|x| x.type_ == CKA_VALUE_LEN)
+        {
+            if usize::try_from(template[idx].to_ulong()?)? > self.data.len() {
+                return Err(CKR_DATA_LEN_RANGE)?;
+            }
+        }
         let factory =
             objfactories.get_obj_factory_from_key_template(template)?;
         let mut obj = factory.as_key_factory()?.key_derive(
