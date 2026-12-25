@@ -6,12 +6,12 @@
 //! This module contains the implementation of the Slot and Token management
 //! functions as defined in the PKCS#11 specification.
 
+use crate::STATE;
 use crate::error::Result;
 use crate::log_debug;
 use crate::misc::{bytes_to_slice, bytes_to_vec};
 use crate::pkcs11::vendor::KRY_UNSPEC;
 use crate::pkcs11::*;
-use crate::STATE;
 
 #[inline(always)]
 fn get_slot_list(
@@ -346,7 +346,7 @@ fn set_pin(
 ) -> Result<()> {
     let rstate = STATE.rlock()?;
     let session = rstate.get_session(s_handle)?;
-    if !session.is_writable() {
+    if !crate::token::Token::session_is_writable(session.get_session_info()) {
         return Err(CKR_SESSION_READ_ONLY)?;
     }
     let vpin = bytes_to_slice(new_pin as *const u8, new_len as usize);

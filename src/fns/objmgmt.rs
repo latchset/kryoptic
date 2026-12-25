@@ -42,7 +42,7 @@ fn create_object(
     };
     let cnt = usize::try_from(count).map_err(|_| CKR_ARGUMENTS_BAD)?;
     let tmpl = struct_to_slice(template, cnt)?;
-    if !session.is_writable() {
+    if !crate::token::Token::session_is_writable(session.get_session_info()) {
         fail_if_cka_token_true(&tmpl)?;
     }
 
@@ -53,7 +53,8 @@ fn create_object(
 
     let mut token = rstate.get_token_from_slot_mut(slot_id)?;
 
-    let key_handle = token.create_object(s_handle, &tmpl)?;
+    let key_handle =
+        token.create_object(s_handle, session.get_session_info(), &tmpl)?;
 
     #[cfg(feature = "fips")]
     {
@@ -134,14 +135,19 @@ fn copy_object(
     let session = rstate.get_session(s_handle)?;
     let cnt = usize::try_from(count).map_err(|_| CKR_ARGUMENTS_BAD)?;
     let tmpl = struct_to_slice(template, cnt)?;
-    if !session.is_writable() {
+    if !crate::token::Token::session_is_writable(session.get_session_info()) {
         fail_if_cka_token_true(&tmpl)?;
     }
     let slot_id = session.get_slot_id();
     let mut token = rstate.get_token_from_slot_mut(slot_id)?;
 
     /* TODO: return CKR_ACTION_PROHIBITED instead of CKR_USER_NOT_LOGGED_IN ? */
-    let oh = token.copy_object(s_handle, o_handle, &tmpl)?;
+    let oh = token.copy_object(
+        s_handle,
+        session.get_session_info(),
+        o_handle,
+        &tmpl,
+    )?;
 
     unsafe {
         std::ptr::write_unaligned(ph_new_object, oh);
@@ -189,8 +195,10 @@ fn destroy_object(
     let mut token = rstate.get_token_from_slot_mut(slot_id)?;
     /* TODO: return CKR_ACTION_PROHIBITED instead of CKR_USER_NOT_LOGGED_IN ? */
     let obj = token.get_object_by_handle(o_handle)?;
-    if obj.is_token() && !session.is_writable() {
-        return Err(CKR_ACTION_PROHIBITED)?;
+    if obj.is_token()
+        && !crate::token::Token::session_is_writable(session.get_session_info())
+    {
+        return Err(CKR_SESSION_READ_ONLY)?;
     }
     token.destroy_object(o_handle)
 }
@@ -391,7 +399,8 @@ fn set_attribute_value(
         if !token.is_logged_in(KRY_UNSPEC) {
             return Err(CKR_USER_NOT_LOGGED_IN)?;
         }
-        if !session.is_writable() {
+        if !crate::token::Token::session_is_writable(session.get_session_info())
+        {
             return Err(CKR_SESSION_READ_ONLY)?;
         }
     }

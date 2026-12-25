@@ -80,6 +80,71 @@ fn test_copy_objects() {
 
 #[test]
 #[parallel]
+fn test_read_only_copy_destroy_token_object() {
+    let mut testtokn =
+        TestToken::initialized("test_read_only_copy_destroy", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+    let byte_values = [
+        (CKA_APPLICATION, "test".as_bytes()),
+        (CKA_VALUE, "payload".as_bytes()),
+    ];
+    let bool_values = [(CKA_TOKEN, true)];
+    let handle = ret_or_panic!(import_object(
+        session,
+        CKO_DATA,
+        &[],
+        &byte_values,
+        &bool_values,
+    ));
+    /* Open a second, read-only, session. Keep the first around
+     * to make sure the token does not logout. */
+    let mut ro_session = CK_INVALID_HANDLE;
+    let ret = fn_open_session(
+        testtokn.get_slot(),
+        CKF_SERIAL_SESSION,
+        std::ptr::null_mut(),
+        None,
+        &mut ro_session,
+    );
+    assert_eq!(ret, CKR_OK);
+    /* Copying a token object without naming CKA_TOKEN in the
+     * template would inherit CKA_TOKEN=true: must be rejected
+     * in a read-only session (issue #657). */
+    let template = make_attr_template(&[], &[], &[]);
+    let mut handle2: CK_ULONG = CK_INVALID_HANDLE;
+    let ret = fn_copy_object(
+        ro_session,
+        handle,
+        template.as_ptr() as *mut _,
+        template.len() as CK_ULONG,
+        &mut handle2,
+    );
+    assert_eq!(ret, CKR_SESSION_READ_ONLY);
+    /* Copying to a session object is allowed. */
+    let template = make_attr_template(&[], &[], &[(CKA_TOKEN, false)]);
+    let ret = fn_copy_object(
+        ro_session,
+        handle,
+        template.as_ptr() as *mut _,
+        template.len() as CK_ULONG,
+        &mut handle2,
+    );
+    assert_eq!(ret, CKR_OK);
+    /* Destroying the session copy is allowed. */
+    let ret = fn_destroy_object(ro_session, handle2);
+    assert_eq!(ret, CKR_OK);
+    /* Destroying a token object in a read-only session must
+     * answer CKR_SESSION_READ_ONLY. */
+    let ret = fn_destroy_object(ro_session, handle);
+    assert_eq!(ret, CKR_SESSION_READ_ONLY);
+    let ret = fn_close_session(ro_session);
+    assert_eq!(ret, CKR_OK);
+    testtokn.finalize();
+}
+
+#[test]
+#[parallel]
 fn test_create_objects() {
     let mut testtokn = TestToken::initialized("test_create_objects", None);
     let session = testtokn.get_session(false);

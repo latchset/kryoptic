@@ -657,10 +657,19 @@ impl Token {
     /// Requires a login to store token objects, and a user login to create
     /// private objects.
     ///
-    /// Returns the assigned handle.
+    /// Returns whether the session described by `session_info` is read-write.
+    pub fn session_is_writable(session_info: &CK_SESSION_INFO) -> bool {
+        matches!(
+            session_info.state,
+            CKS_RW_PUBLIC_SESSION | CKS_RW_USER_FUNCTIONS | CKS_RW_SO_FUNCTIONS
+        )
+    }
+
+    /// Inserts an object into the token. Returns the assigned handle.
     pub fn insert_object(
         &mut self,
         s_handle: CK_SESSION_HANDLE,
+        session_info: &CK_SESSION_INFO,
         mut obj: Object,
     ) -> Result<CK_OBJECT_HANDLE> {
         /* Only the normal user can create private objects, session objects
@@ -673,6 +682,9 @@ impl Token {
         }
         let handle: CK_OBJECT_HANDLE;
         if obj.is_token() {
+            if !Self::session_is_writable(session_info) {
+                return Err(CKR_SESSION_READ_ONLY)?;
+            }
             if !self.is_logged_in(KRY_UNSPEC) {
                 return Err(CKR_USER_NOT_LOGGED_IN)?;
             }
@@ -818,11 +830,15 @@ impl Token {
     pub fn create_object(
         &mut self,
         s_handle: CK_SESSION_HANDLE,
+        session_info: &CK_SESSION_INFO,
         template: &[CK_ATTRIBUTE],
     ) -> Result<CK_OBJECT_HANDLE> {
         let object = self.facilities.factories.create(template)?;
 
         if object.is_token() {
+            if !Self::session_is_writable(session_info) {
+                return Err(CKR_SESSION_READ_ONLY)?;
+            }
             if !self.is_logged_in(KRY_UNSPEC) {
                 return Err(CKR_USER_NOT_LOGGED_IN)?;
             }
@@ -832,7 +848,7 @@ impl Token {
             }
         }
 
-        self.insert_object(s_handle, object)
+        self.insert_object(s_handle, session_info, object)
     }
 
     /// Destroys an object identified by its handle.
@@ -973,6 +989,7 @@ impl Token {
     pub fn copy_object(
         &mut self,
         s_handle: CK_SESSION_HANDLE,
+        session_info: &CK_SESSION_INFO,
         o_handle: CK_OBJECT_HANDLE,
         template: &[CK_ATTRIBUTE],
     ) -> Result<CK_OBJECT_HANDLE> {
@@ -990,7 +1007,7 @@ impl Token {
             }
         };
         let newobj = self.facilities.factories.copy(&obj, template)?;
-        self.insert_object(s_handle, newobj)
+        self.insert_object(s_handle, session_info, newobj)
     }
 
     /// Searches for objects matching a given template.
@@ -1051,7 +1068,16 @@ fn insert_builtin_object(
 
     /* invalid session handle will prevent it from being removed when
      * session objects are cleared on session closings */
-    let _ = token.insert_object(CK_INVALID_HANDLE, obj)?;
+    let _ = token.insert_object(
+        CK_INVALID_HANDLE,
+        &CK_SESSION_INFO {
+            slotID: 0,
+            state: CKS_RW_PUBLIC_SESSION,
+            flags: 0,
+            ulDeviceError: 0,
+        },
+        obj,
+    )?;
     Ok(())
 }
 
