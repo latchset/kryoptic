@@ -598,14 +598,6 @@ impl Session {
     }
 
     /// Checks if the session is read-write.
-    pub fn is_writable(&self) -> bool {
-        match self.info.state {
-            CKS_RW_PUBLIC_SESSION => true,
-            CKS_RW_USER_FUNCTIONS => true,
-            CKS_RW_SO_FUNCTIONS => true,
-            _ => false,
-        }
-    }
 
     /// Initializes a new object search operation within the session.
     pub fn new_search_operation(

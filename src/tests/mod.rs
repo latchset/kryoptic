@@ -163,7 +163,16 @@ impl TestToken<'_> {
                 let objects = tstore.search(&[]).unwrap();
                 for obj in objects {
                     token
-                        .insert_object(CK_INVALID_HANDLE, obj.clone())
+                        .insert_object(
+                            CK_INVALID_HANDLE,
+                            &CK_SESSION_INFO {
+                                slotID: 0,
+                                state: CKS_RW_PUBLIC_SESSION,
+                                flags: 0,
+                                ulDeviceError: 0,
+                            },
+                            obj.clone(),
+                        )
                         .unwrap();
                 }
             }

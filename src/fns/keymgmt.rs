@@ -48,7 +48,7 @@ fn generate_key(
     let mechanism = CK_MECHANISM::from_ptr(mechptr);
     let cnt = usize::try_from(count).map_err(|_| CKR_ARGUMENTS_BAD)?;
     let tmpl = struct_to_slice(template, cnt)?;
-    if !session.is_writable() {
+    if !crate::token::Token::session_is_writable(session.get_session_info()) {
         fail_if_cka_token_true(&tmpl)?;
     }
 
@@ -82,7 +82,7 @@ fn generate_key(
         Err(e) => return Err(e)?,
     };
 
-    let kh = token.insert_object(s_handle, key)?;
+    let kh = token.insert_object(s_handle, session.get_session_info(), key)?;
     unsafe {
         std::ptr::write_unaligned(key_handle as *mut _, kh);
     }
@@ -150,7 +150,7 @@ fn generate_key_pair(
     let pricnt = usize::try_from(private_key_attribute_count)
         .map_err(|_| CKR_GENERAL_ERROR)?;
     let pritmpl = struct_to_slice(private_key_template, pricnt)?;
-    if !session.is_writable() {
+    if !crate::token::Token::session_is_writable(session.get_session_info()) {
         fail_if_cka_token_true(&pritmpl)?;
         fail_if_cka_token_true(&pubtmpl)?;
     }
@@ -187,8 +187,16 @@ fn generate_key_pair(
                 );
                 session.set_fips_indicator(approved);
             }
-            let pubh = token.insert_object(s_handle, pubkey)?;
-            match token.insert_object(s_handle, privkey) {
+            let pubh = token.insert_object(
+                s_handle,
+                session.get_session_info(),
+                pubkey,
+            )?;
+            match token.insert_object(
+                s_handle,
+                session.get_session_info(),
+                privkey,
+            ) {
                 Ok(privh) => {
                     unsafe {
                         std::ptr::write_unaligned(public_key as *mut _, pubh);
@@ -442,7 +450,7 @@ fn unwrap_key(
             &raw_tmpl
         };
 
-    if !session.is_writable() {
+    if !crate::token::Token::session_is_writable(session.get_session_info()) {
         fail_if_cka_token_true(tmpl)?;
     }
     #[cfg(feature = "fips")]
@@ -462,7 +470,11 @@ fn unwrap_key(
                 Some(&key),
                 Some(&mut obj),
             ));
-            let kh = token.insert_object(s_handle, obj)?;
+            let kh = token.insert_object(
+                s_handle,
+                session.get_session_info(),
+                obj,
+            )?;
             unsafe {
                 std::ptr::write_unaligned(key_handle as *mut _, kh);
             }
@@ -541,12 +553,13 @@ fn derive_key(
 
     let rstate = STATE.rlock()?;
     let session = rstate.get_session(s_handle)?;
+    let session_info = session.get_session_info().clone();
 
     let mechanism = CK_MECHANISM::from_ptr(mechptr);
     let cnt =
         usize::try_from(attribute_count).map_err(|_| CKR_GENERAL_ERROR)?;
     let tmpl = struct_to_slice(template, cnt)?;
-    if !session.is_writable() {
+    if !crate::token::Token::session_is_writable(session.get_session_info()) {
         fail_if_cka_token_true(&tmpl)?;
     }
 
@@ -726,7 +739,11 @@ fn derive_key(
             };
             let mut iter_result = result.into_iter();
             while let Some(obj) = iter_result.next() {
-                dh.handles.push(dh.token.insert_object(s_handle, obj)?);
+                dh.handles.push(dh.token.insert_object(
+                    s_handle,
+                    &session_info,
+                    obj,
+                )?);
             }
             for i in 0..dh.handles.len() {
                 let ptr: CK_OBJECT_HANDLE_PTR =
@@ -758,7 +775,11 @@ fn derive_key(
             };
             let mut iter_result = result.into_iter();
             while let Some(obj) = iter_result.next() {
-                dh.handles.push(dh.token.insert_object(s_handle, obj)?);
+                dh.handles.push(dh.token.insert_object(
+                    s_handle,
+                    &session_info,
+                    obj,
+                )?);
             }
             if dh.handles.len() == 4 {
                 unsafe {
@@ -791,7 +812,11 @@ fn derive_key(
             if result.len() != 1 {
                 return Err(CKR_GENERAL_ERROR)?;
             }
-            let kh = token.insert_object(s_handle, result.remove(0))?;
+            let kh = token.insert_object(
+                s_handle,
+                &session_info,
+                result.remove(0),
+            )?;
             unsafe {
                 std::ptr::write_unaligned(key_handle, kh);
             }
@@ -853,6 +878,7 @@ fn encapsulate_key(
 
     let rstate = STATE.rlock()?;
     let session = rstate.get_session(s_handle)?;
+    let session_info = session.get_session_info().clone();
 
     let mechanism = CK_MECHANISM::from_ptr(mechptr);
     let cnt =
@@ -882,7 +908,7 @@ fn encapsulate_key(
             &raw_tmpl
         };
 
-    if !session.is_writable() {
+    if !crate::token::Token::session_is_writable(session.get_session_info()) {
         fail_if_cka_token_true(tmpl)?;
     }
     #[cfg(feature = "fips")]
@@ -944,9 +970,11 @@ fn encapsulate_key(
     }
     let retlen = CK_ULONG::try_from(outlen).map_err(|_| CKR_GENERAL_ERROR)?;
 
-    let kh = rstate
-        .get_token_from_slot_mut(slot_id)?
-        .insert_object(s_handle, obj)?;
+    let kh = rstate.get_token_from_slot_mut(slot_id)?.insert_object(
+        s_handle,
+        &session_info,
+        obj,
+    )?;
     unsafe {
         std::ptr::write_unaligned(key_handle, kh);
         std::ptr::write_unaligned(encrypted_part_len, retlen);
@@ -1012,6 +1040,7 @@ fn decapsulate_key(
 
     let rstate = STATE.rlock()?;
     let session = rstate.get_session(s_handle)?;
+    let session_info = session.get_session_info().clone();
 
     let mechanism = CK_MECHANISM::from_ptr(mechptr);
     let cnt =
@@ -1042,7 +1071,7 @@ fn decapsulate_key(
             &raw_tmpl
         };
 
-    if !session.is_writable() {
+    if !crate::token::Token::session_is_writable(session.get_session_info()) {
         fail_if_cka_token_true(tmpl)?;
     }
     #[cfg(feature = "fips")]
@@ -1084,9 +1113,11 @@ fn decapsulate_key(
         ));
     }
 
-    let kh = rstate
-        .get_token_from_slot_mut(slot_id)?
-        .insert_object(s_handle, obj)?;
+    let kh = rstate.get_token_from_slot_mut(slot_id)?.insert_object(
+        s_handle,
+        &session_info,
+        obj,
+    )?;
     unsafe {
         std::ptr::write_unaligned(key_handle, kh);
     }
