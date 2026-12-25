@@ -781,7 +781,7 @@ impl Derive for AesKDFOperation<'_> {
         &mut self,
         key: &Object,
         template: &[CK_ATTRIBUTE],
-        _mechanisms: &Mechanisms,
+        mechanisms: &Mechanisms,
         objfactories: &ObjectFactories,
     ) -> Result<Vec<Object>> {
         if self.state == OpIntState::Finalized {
@@ -822,11 +822,7 @@ impl Derive for AesKDFOperation<'_> {
             },
             ulParameterLen: CK_ULONG::try_from(self.iv.len())?,
         };
-        let mechinfo = match mechanism.mechanism {
-            CKM_AES_ECB => &AES_ECB_MECHINFO,
-            CKM_AES_CBC => &AES_CBC_MECHINFO,
-            _ => return Err(CKR_GENERAL_ERROR)?,
-        };
+        let mechinfo = mechanisms.get(mechanism.mechanism)?.mechinfo();
         let mut op = AesOperation::encrypt_new(&mechanism, mechinfo, key)?;
 
         let keysize = op.encryption_len(self.data.len(), false)?;
