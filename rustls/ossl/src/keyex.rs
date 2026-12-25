@@ -1,8 +1,10 @@
 use ossl::asymcipher::{EncOp, OsslAsymcipher};
 use ossl::derive::EcdhDerive;
-use ossl::pkey::{EvpPkey, EvpPkeyType, PkeyData};
+use ossl::pkey::{EvpPkey, EvpPkeyType, MlkeyData, PkeyData};
 
-use rustls::crypto::{ActiveKeyExchange, SharedSecret, SupportedKxGroup};
+use rustls::crypto::{
+    ActiveKeyExchange, CompletedKeyExchange, SharedSecret, SupportedKxGroup,
+};
 use rustls::{Error, NamedGroup, PeerMisbehaved};
 
 use crate::osslctx;
@@ -10,6 +12,9 @@ use crate::osslctx;
 /* this will need to grow up to 1024 bytes if we ever add support for FFDH groups
  * (we most likely never will) */
 const MAX_SHARED_SECRET_SIZE: usize = 128;
+
+/* size of a ML-KEM-1024 ciphertext, the largest of the supported KEMs */
+const MAX_KEM_CIPHERTEXT_SIZE: usize = 1568;
 
 #[derive(Debug)]
 pub struct OsslEcKxGroup(pub NamedGroup);
@@ -147,15 +152,19 @@ impl ActiveKeyExchange for OsslEcdh {
 #[derive(Debug)]
 pub struct OsslKemKxGroup(pub NamedGroup);
 
+impl OsslKemKxGroup {
+    fn key_type(&self) -> Result<EvpPkeyType, Error> {
+        match self.0 {
+            NamedGroup::MLKEM768 => Ok(EvpPkeyType::MlKem768),
+            NamedGroup::MLKEM1024 => Ok(EvpPkeyType::MlKem1024),
+            _ => Err(Error::General("Unsupported KX group".into())),
+        }
+    }
+}
+
 impl SupportedKxGroup for OsslKemKxGroup {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
-        let key_type = match self.0 {
-            NamedGroup::MLKEM768 => EvpPkeyType::MlKem768,
-            NamedGroup::MLKEM1024 => EvpPkeyType::MlKem1024,
-            _ => return Err(Error::General("Unsupported KX group".into())),
-        };
-
-        let privkey = EvpPkey::generate(osslctx(), key_type)
+        let privkey = EvpPkey::generate(osslctx(), self.key_type()?)
             .map_err(|_| Error::General("Failed to generate KX key".into()))?;
 
         let pubkey = match privkey.export_public() {
@@ -175,6 +184,44 @@ impl SupportedKxGroup for OsslKemKxGroup {
             privkey,
             pubkey,
         }))
+    }
+
+    /* The server side of a KEM has no key pair of its own: it encapsulates
+     * to the client's public key, and its key share is the ciphertext. */
+    fn start_and_complete(
+        &self,
+        peer_pub_key: &[u8],
+    ) -> Result<CompletedKeyExchange, Error> {
+        let mut peer_key = EvpPkey::import(
+            osslctx(),
+            self.key_type()?,
+            PkeyData::Mlkey(MlkeyData {
+                pubkey: Some(peer_pub_key.to_vec()),
+                prikey: None,
+                seed: None,
+            }),
+        )
+        .map_err(|_| Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare))?;
+
+        let mut cipher = OsslAsymcipher::new(
+            osslctx(),
+            EncOp::Encapsulate,
+            &mut peer_key,
+            None,
+        )
+        .map_err(|_| Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare))?;
+
+        let mut ciphertext = vec![0u8; MAX_KEM_CIPHERTEXT_SIZE];
+        let (secret, len) = cipher
+            .encapsulate(&mut ciphertext)
+            .map_err(|_| Error::General("Failed to encapsulate".into()))?;
+        ciphertext.truncate(len);
+
+        Ok(CompletedKeyExchange {
+            group: self.0,
+            pub_key: ciphertext,
+            secret: SharedSecret::from(secret),
+        })
     }
 
     fn name(&self) -> NamedGroup {
