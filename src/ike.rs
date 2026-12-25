@@ -24,7 +24,7 @@ use std::sync::LazyLock;
 use crate::attribute::{Attribute, CkAttrs};
 use crate::error::Result;
 use crate::hash::INVALID_HASH_SIZE;
-use crate::hmac::{hmac_mech_to_mechinfo, hmac_size};
+use crate::hmac::hmac_size;
 use crate::mechanism::{Derive, Mac, MechOperation, Mechanism, Mechanisms};
 use crate::misc::{bytes_to_vec, common_derive_key_object, zeromem, SecVec};
 use crate::native::hmac::HMACOperation;
@@ -358,7 +358,7 @@ impl Derive for IkePrfOperation {
         &mut self,
         key: &Object,
         template: &[CK_ATTRIBUTE],
-        _: &Mechanisms,
+        mechanisms: &Mechanisms,
         objfactories: &ObjectFactories,
     ) -> Result<Vec<Object>> {
         // §6.64.3: when bDataAsKey TRUE the base key must be CKK_GENERIC_SECRET;
@@ -387,14 +387,14 @@ impl Derive for IkePrfOperation {
         if self.data_as_key {
             // prf(Ni||Nr, inKey): Ni||Nr is the HMAC key, inKey is the data.
             let mut hmac = HMACOperation::internal(
-                hmac_mech_to_mechinfo(self.prf)?,
+                mechanisms.get(self.prf)?.mechinfo(),
                 self.ni_nr.clone(),
                 self.prf_len,
             )?;
             prf(&mut hmac, &[key_bytes], &mut out)?;
         } else {
             let mut hmac = HMACOperation::internal(
-                hmac_mech_to_mechinfo(self.prf)?,
+                mechanisms.get(self.prf)?.mechinfo(),
                 key_bytes.to_vec(),
                 self.prf_len,
             )?;
@@ -538,7 +538,7 @@ impl Derive for Ike1PrfOperation {
         &mut self,
         key: &Object,
         template: &[CK_ATTRIBUTE],
-        _: &Mechanisms,
+        mechanisms: &Mechanisms,
         objfactories: &ObjectFactories,
     ) -> Result<Vec<Object>> {
         // §6.64.4: base key must be the specific HMAC type (generic secret excluded).
@@ -576,7 +576,7 @@ impl Derive for Ike1PrfOperation {
         }
         let key_bytes = key.get_attr_as_bytes(CKA_VALUE)?;
         let mut hmac = HMACOperation::internal(
-            hmac_mech_to_mechinfo(self.prf)?,
+            mechanisms.get(self.prf)?.mechinfo(),
             key_bytes.to_vec(),
             self.prf_len,
         )?;
@@ -680,7 +680,7 @@ impl Derive for Ike1ExtendedOperation {
         &mut self,
         key: &Object,
         template: &[CK_ATTRIBUTE],
-        _: &Mechanisms,
+        mechanisms: &Mechanisms,
         objfactories: &ObjectFactories,
     ) -> Result<Vec<Object>> {
         // §6.64.6: K must be the specific HMAC type (generic secret excluded).
@@ -708,7 +708,7 @@ impl Derive for Ike1ExtendedOperation {
         let zero = [0u8];
 
         let mut hmac = HMACOperation::internal(
-            hmac_mech_to_mechinfo(self.prf)?,
+            mechanisms.get(self.prf)?.mechinfo(),
             key_bytes.to_vec(),
             self.prf_len,
         )?;
@@ -850,7 +850,7 @@ impl Derive for Ike2PrfPlusOperation {
         &mut self,
         key: &Object,
         template: &[CK_ATTRIBUTE],
-        _: &Mechanisms,
+        mechanisms: &Mechanisms,
         objfactories: &ObjectFactories,
     ) -> Result<Vec<Object>> {
         // §6.64.7: base key must be the specific HMAC type (generic secret excluded).
@@ -877,7 +877,7 @@ impl Derive for Ike2PrfPlusOperation {
         let seed_data: Option<&[u8]> = self.seed_data.as_deref();
 
         let mut hmac = HMACOperation::internal(
-            hmac_mech_to_mechinfo(self.prf)?,
+            mechanisms.get(self.prf)?.mechinfo(),
             key_bytes.to_vec(),
             self.prf_len,
         )?;
