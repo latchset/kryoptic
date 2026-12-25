@@ -322,6 +322,24 @@ pub fn supported_algorithms() -> WebPkiSupportedAlgorithms {
                         ecdsa_sha512 = Some(index);
                     }
                 }
+                alg_id::ML_DSA_44 => {
+                    map.push((
+                        SignatureScheme::ML_DSA_44,
+                        &algs[index..index + 1],
+                    ));
+                }
+                alg_id::ML_DSA_65 => {
+                    map.push((
+                        SignatureScheme::ML_DSA_65,
+                        &algs[index..index + 1],
+                    ));
+                }
+                alg_id::ML_DSA_87 => {
+                    map.push((
+                        SignatureScheme::ML_DSA_87,
+                        &algs[index..index + 1],
+                    ));
+                }
                 alg_id::ED25519 => {
                     map.push((
                         SignatureScheme::ED25519,

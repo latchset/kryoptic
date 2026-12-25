@@ -1,3 +1,4 @@
+use rustls::pki_types::alg_id;
 use rustls::{ClientConfig, ClientConnection};
 use rustls_ossl::fips;
 use std::io::{Read, Write};
@@ -251,4 +252,45 @@ test_openssl_server_basic!(
 test_openssl_server_basic!(
     test_openssl_server_basic_ed448,
     &["-newkey", "ed448"]
+);
+
+/// ML-DSA certificates are TLS 1.3 only, and need an OpenSSL that has ML-DSA
+/// (3.5 or later).
+macro_rules! test_openssl_server_mldsa {
+    ($name:ident, $alg_id:expr, $newkey:expr) => {
+        #[test]
+        fn $name() {
+            let available = rustls_ossl::default_provider()
+                .signature_verification_algorithms
+                .all
+                .iter()
+                .any(|alg| alg.signature_alg_id() == $alg_id);
+            if !available {
+                eprintln!("skipping: no {} in this OpenSSL", $newkey);
+                return;
+            }
+            run_openssl_server_basic(
+                &["-newkey", $newkey],
+                &rustls::version::TLS13,
+                "AES_256",
+                false,
+            );
+        }
+    };
+}
+
+test_openssl_server_mldsa!(
+    test_openssl_server_mldsa44,
+    alg_id::ML_DSA_44,
+    "ml-dsa-44"
+);
+test_openssl_server_mldsa!(
+    test_openssl_server_mldsa65,
+    alg_id::ML_DSA_65,
+    "ml-dsa-65"
+);
+test_openssl_server_mldsa!(
+    test_openssl_server_mldsa87,
+    alg_id::ML_DSA_87,
+    "ml-dsa-87"
 );
