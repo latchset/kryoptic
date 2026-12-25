@@ -9,8 +9,7 @@ use std::fmt::Debug;
 
 use crate::attribute::Attribute;
 use crate::error::Result;
-use crate::hash::INVALID_HASH_SIZE;
-use crate::hmac::hmac_size;
+use crate::hash::{hash_size, INVALID_HASH_SIZE};
 use crate::mechanism::{Derive, MechOperation, Mechanisms};
 use crate::misc::{
     bytes_to_slice, bytes_to_vec, common_derive_data_object,
@@ -135,7 +134,9 @@ impl HKDFOperation {
         {
             return Err(CKR_MECHANISM_PARAM_INVALID)?;
         }
-        let hmaclen = match hmac_size(params.prfHashMechanism) {
+        /* prfHashMechanism is the base hash mechanism (for example
+         * CKM_SHA256), not an HMAC mechanism built on it */
+        let prflen = match hash_size(params.prfHashMechanism) {
             INVALID_HASH_SIZE => return Err(CKR_MECHANISM_PARAM_INVALID)?,
             x => x,
         };
@@ -145,7 +146,7 @@ impl HKDFOperation {
                 {
                     return Err(CKR_MECHANISM_PARAM_INVALID)?;
                 } else {
-                    Some(vec![0u8; hmaclen])
+                    Some(vec![0u8; prflen])
                 }
             }
             CKF_HKDF_SALT_DATA => {
@@ -183,7 +184,7 @@ impl HKDFOperation {
                 HkdfMode::ExpandOnly
             },
             prf: params.prfHashMechanism,
-            prflen: hmaclen,
+            prflen,
             salt_type: params.ulSaltType,
             salt_key: [params.hSaltKey],
             salt: salt,
@@ -280,6 +281,11 @@ impl Derive for HKDFOperation {
             return Err(CKR_TEMPLATE_INCONSISTENT)?;
         }
         if keysize == 0 || keysize > usize::try_from(u32::MAX)? {
+            return Err(CKR_KEY_SIZE_RANGE)?;
+        }
+        /* HKDF-Expand can produce at most 255 * HashLen bytes
+         * (RFC 5869, section 2.3) */
+        if self.mode != HkdfMode::ExtractOnly && keysize > 255 * self.prflen {
             return Err(CKR_KEY_SIZE_RANGE)?;
         }
 
