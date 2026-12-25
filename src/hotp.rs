@@ -23,6 +23,8 @@ use crate::object::{Object, ObjectType};
 use crate::pkcs11::*;
 use crate::session::OpIntState;
 
+use constant_time_eq::constant_time_eq;
+
 /// Object that holds HOTP Mechanisms
 pub(crate) static HOTP_MECHS: LazyLock<[Box<dyn Mechanism>; 2]> =
     LazyLock::new(|| {
@@ -567,6 +569,21 @@ impl Sign for HOTPOperation {
 
         self.state = OpIntState::Finalized;
 
+        /* The stored counter must advance past the value used here.
+         * At u64::MAX there is nowhere to advance to: wrapping would
+         * restart the OTP sequence and storing MAX again would allow
+         * replay, so refuse instead of emitting an OTP. A caller
+         * supplied counter (update is None) is unaffected. */
+        let next_counter = if self.update.is_some() {
+            Some(
+                u64::from_be_bytes(self.counter)
+                    .checked_add(1)
+                    .ok_or(CKR_GENERAL_ERROR)?,
+            )
+        } else {
+            None
+        };
+
         let mut otp = vec![0u8; self.length];
         let counter = self.counter;
         self.generate_otp(&counter, &mut otp)?;
@@ -602,10 +619,8 @@ impl Sign for HOTPOperation {
             std::ptr::copy_nonoverlapping(otp.as_ptr(), p_value, self.length);
         }
 
-        if self.update.is_some() {
-            let mut c_val = u64::from_be_bytes(self.counter);
-            c_val += 1;
-            self.counter = c_val.to_be_bytes();
+        if let Some(next) = next_counter {
+            self.counter = next.to_be_bytes();
             self.update = Some(true);
         }
 
@@ -670,14 +685,26 @@ impl Verify for HOTPOperation {
             let current_counter = c_val.to_be_bytes();
             let mut otp = vec![0u8; self.length];
             self.generate_otp(&current_counter, &mut otp)?;
-            if signature == otp {
+            if constant_time_eq(signature, &otp) {
                 if self.update.is_some() {
-                    self.counter = (c_val + 1).to_be_bytes();
+                    /* As in sign_final, the stored counter must
+                     * advance past the matched value; accepting a
+                     * match at u64::MAX would allow replay. */
+                    self.counter = c_val
+                        .checked_add(1)
+                        .ok_or(CKR_GENERAL_ERROR)?
+                        .to_be_bytes();
                     self.update = Some(true);
                 }
                 return Ok(());
             }
-            c_val += 1;
+            /* Stop the look-ahead at u64::MAX instead of wrapping
+             * around and accepting OTPs from the start of the
+             * sequence again. */
+            match c_val.checked_add(1) {
+                Some(next) => c_val = next,
+                None => break,
+            }
         }
         Err(CKR_SIGNATURE_INVALID)?
     }
