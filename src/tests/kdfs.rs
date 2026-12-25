@@ -1963,3 +1963,166 @@ fn test_hkdf_salt_key_allowed_mechs() {
 
     testtokn.finalize();
 }
+
+#[cfg(all(feature = "hkdf", feature = "aes"))]
+#[test]
+#[parallel]
+fn test_hkdf_and_encrypt_data_param_validation() {
+    let mut testtokn =
+        TestToken::initialized("test_hkdf_param_validation", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let base_key = ret_or_panic!(generate_key(
+        session,
+        CKM_GENERIC_SECRET_KEY_GEN,
+        std::ptr::null_mut(),
+        0,
+        &[(CKA_KEY_TYPE, CKK_GENERIC_SECRET), (CKA_VALUE_LEN, 32)],
+        &[],
+        &[(CKA_DERIVE, true)],
+    ));
+
+    /* prfHashMechanism is the base hash mechanism, not the HMAC
+     * mechanism built on it (PKCS#11 3.2, 6.62.2) */
+    for prf in [CKM_SHA256_HMAC, CKM_SHA256_HMAC_GENERAL] {
+        let hkdf_params = CK_HKDF_PARAMS {
+            bExtract: CK_TRUE,
+            bExpand: CK_TRUE,
+            prfHashMechanism: prf,
+            ulSaltType: CKF_HKDF_SALT_NULL,
+            pSalt: std::ptr::null_mut(),
+            ulSaltLen: 0,
+            hSaltKey: CK_INVALID_HANDLE,
+            pInfo: std::ptr::null_mut(),
+            ulInfoLen: 0,
+        };
+        let mut mech = CK_MECHANISM {
+            mechanism: CKM_HKDF_DERIVE,
+            pParameter: void_ptr!(&hkdf_params),
+            ulParameterLen: sizeof!(CK_HKDF_PARAMS),
+        };
+        let mut derive_template = make_attr_template(
+            &[
+                (CKA_CLASS, CKO_SECRET_KEY),
+                (CKA_KEY_TYPE, CKK_GENERIC_SECRET),
+                (CKA_VALUE_LEN, 32),
+            ],
+            &[],
+            &[],
+        );
+        let mut dk = CK_INVALID_HANDLE;
+        let ret = fn_derive_key(
+            session,
+            &mut mech,
+            base_key,
+            derive_template.as_mut_ptr(),
+            derive_template.len() as CK_ULONG,
+            &mut dk,
+        );
+        assert_eq!(ret, CKR_MECHANISM_PARAM_INVALID);
+    }
+
+    /* HKDF-Expand can produce at most 255 * HashLen bytes
+     * (RFC 5869, section 2.3) */
+    let hkdf_params = CK_HKDF_PARAMS {
+        bExtract: CK_TRUE,
+        bExpand: CK_TRUE,
+        prfHashMechanism: CKM_SHA256,
+        ulSaltType: CKF_HKDF_SALT_NULL,
+        pSalt: std::ptr::null_mut(),
+        ulSaltLen: 0,
+        hSaltKey: CK_INVALID_HANDLE,
+        pInfo: std::ptr::null_mut(),
+        ulInfoLen: 0,
+    };
+    let mut mech = CK_MECHANISM {
+        mechanism: CKM_HKDF_DERIVE,
+        pParameter: void_ptr!(&hkdf_params),
+        ulParameterLen: sizeof!(CK_HKDF_PARAMS),
+    };
+    let mut derive_template = make_attr_template(
+        &[
+            (CKA_CLASS, CKO_SECRET_KEY),
+            (CKA_KEY_TYPE, CKK_GENERIC_SECRET),
+            (CKA_VALUE_LEN, 255 * 32 + 1),
+        ],
+        &[],
+        &[],
+    );
+    let mut dk = CK_INVALID_HANDLE;
+    let ret = fn_derive_key(
+        session,
+        &mut mech,
+        base_key,
+        derive_template.as_mut_ptr(),
+        derive_template.len() as CK_ULONG,
+        &mut dk,
+    );
+    assert_eq!(ret, CKR_KEY_SIZE_RANGE);
+
+    /* Key derivation by data encryption cannot produce a key
+     * longer than the data that is encrypted */
+    let aes_key = ret_or_panic!(generate_key(
+        session,
+        CKM_AES_KEY_GEN,
+        std::ptr::null_mut(),
+        0,
+        &[(CKA_KEY_TYPE, CKK_AES), (CKA_VALUE_LEN, 32)],
+        &[],
+        &[(CKA_DERIVE, true)],
+    ));
+    let data = [0x5au8; 16];
+    let mut derive_template = make_attr_template(
+        &[
+            (CKA_CLASS, CKO_SECRET_KEY),
+            (CKA_KEY_TYPE, CKK_AES),
+            (CKA_VALUE_LEN, 32),
+        ],
+        &[],
+        &[],
+    );
+
+    let mut ecb_params = CK_KEY_DERIVATION_STRING_DATA {
+        pData: data.as_ptr() as CK_BYTE_PTR,
+        ulLen: data.len() as CK_ULONG,
+    };
+    let mut mech = CK_MECHANISM {
+        mechanism: CKM_AES_ECB_ENCRYPT_DATA,
+        pParameter: void_ptr!(&mut ecb_params),
+        ulParameterLen: sizeof!(CK_KEY_DERIVATION_STRING_DATA),
+    };
+    let mut dk = CK_INVALID_HANDLE;
+    let ret = fn_derive_key(
+        session,
+        &mut mech,
+        aes_key,
+        derive_template.as_mut_ptr(),
+        derive_template.len() as CK_ULONG,
+        &mut dk,
+    );
+    assert_eq!(ret, CKR_DATA_LEN_RANGE);
+
+    let mut cbc_params = CK_AES_CBC_ENCRYPT_DATA_PARAMS {
+        iv: [0u8; 16],
+        pData: data.as_ptr() as CK_BYTE_PTR,
+        length: data.len() as CK_ULONG,
+    };
+    let mut mech = CK_MECHANISM {
+        mechanism: CKM_AES_CBC_ENCRYPT_DATA,
+        pParameter: void_ptr!(&mut cbc_params),
+        ulParameterLen: sizeof!(CK_AES_CBC_ENCRYPT_DATA_PARAMS),
+    };
+    let mut dk = CK_INVALID_HANDLE;
+    let ret = fn_derive_key(
+        session,
+        &mut mech,
+        aes_key,
+        derive_template.as_mut_ptr(),
+        derive_template.len() as CK_ULONG,
+        &mut dk,
+    );
+    assert_eq!(ret, CKR_DATA_LEN_RANGE);
+
+    testtokn.finalize();
+}
