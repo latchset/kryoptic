@@ -2776,6 +2776,68 @@ fn test_aes_encrypt_final_buffer_too_small_reports_required_len() {
     testtokn.finalize();
 }
 
+/// Regression test for #652: one-shot C_Encrypt with CKM_AES_CBC_PAD
+/// into a short buffer must report the padded length, not the whole
+/// blocks encrypt_update would emit (48 instead of 64 for 56 bytes
+/// of input), so a caller allocating the reported length can retry.
+#[test]
+#[parallel]
+fn test_aes_cbc_pad_encrypt_buffer_too_small_reports_padded_len() {
+    let mut testtokn = TestToken::initialized(
+        "test_aes_cbc_pad_encrypt_buffer_too_small_reports_padded_len",
+        None,
+    );
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let handle = ret_or_panic!(generate_key(
+        session,
+        CKM_AES_KEY_GEN,
+        std::ptr::null_mut(),
+        0,
+        &[(CKA_VALUE_LEN, 32),],
+        &[],
+        &[(CKA_ENCRYPT, true), (CKA_DECRYPT, true),],
+    ));
+
+    let iv = "FEDCBA0987654321";
+    let mut mechanism = CK_MECHANISM {
+        mechanism: CKM_AES_CBC_PAD,
+        pParameter: void_ptr!(iv.as_bytes()),
+        ulParameterLen: iv.len() as CK_ULONG,
+    };
+    let ret = fn_encrypt_init(session, &mut mechanism, handle);
+    assert_eq!(ret, CKR_OK);
+
+    let data = vec![0x0Au8; 56];
+    let mut enc: [u8; 16] = [0; 16];
+    let mut enc_len: CK_ULONG = enc.len() as CK_ULONG;
+    let ret = fn_encrypt(
+        session,
+        data.as_ptr() as *mut CK_BYTE,
+        data.len() as CK_ULONG,
+        enc.as_mut_ptr(),
+        &mut enc_len,
+    );
+    assert_eq!(ret, CKR_BUFFER_TOO_SMALL);
+    assert_eq!(enc_len, 64);
+
+    /* The operation must still be usable with the reported size. */
+    let mut enc2 = vec![0u8; enc_len as usize];
+    let mut enc2_len = enc2.len() as CK_ULONG;
+    let ret = fn_encrypt(
+        session,
+        data.as_ptr() as *mut CK_BYTE,
+        data.len() as CK_ULONG,
+        enc2.as_mut_ptr(),
+        &mut enc2_len,
+    );
+    assert_eq!(ret, CKR_OK);
+    assert_eq!(enc2_len, 64);
+
+    testtokn.finalize();
+}
+
 /// Regression test: unlike CCM (see test_aes_ccm_message_empty_data_authenticates_aad), GCM's
 /// message-mode msg_encrypt_next/msg_decrypt_next already guarded their ctx.update() calls
 /// behind `plain.len() > 0` / `cipher.len() > 0` before the fns/encryption.rs-level zero-length

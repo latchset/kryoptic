@@ -1221,6 +1221,14 @@ impl Encryption for AesOperation {
             self.state = OpIntState::Finalized;
             return Err(CKR_OPERATION_NOT_INITIALIZED)?;
         }
+        /* One-shot encryption must report the full output length (for CBC_PAD, the padded length) on
+         * CKR_BUFFER_TOO_SMALL, not just the whole blocks that
+         * encrypt_update would emit. Check before consuming any
+         * input so the caller can retry with the reported size. */
+        let needed = self.encryption_len(plain.len(), true)?;
+        if cipher.len() < needed {
+            return Err(error::Error::buf_too_small(needed));
+        }
         let outl = self.encrypt_update(plain, cipher)?;
         if outl > cipher.len() {
             return Err(self.op_err(CKR_GENERAL_ERROR));
@@ -1674,6 +1682,9 @@ impl Decryption for AesOperation {
     /// Internally calls [AesOperation::decrypt_update] and
     /// [AesOperation::decrypt_final]
     fn decrypt(&mut self, cipher: &[u8], plain: &mut [u8]) -> Result<usize> {
+        let needed = self.decryption_len(cipher.len(), true)?;
+        if plain.len() < needed { return Err(error::Error::buf_too_small(needed)); }
+        
         if self.state != OpIntState::Initialized {
             self.state = OpIntState::Finalized;
             return Err(CKR_OPERATION_NOT_INITIALIZED)?;
