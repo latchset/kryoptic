@@ -10,7 +10,7 @@ use crate::error::Result;
 use crate::log_debug;
 use crate::mechanism::{
     Decryption, Digest, Encryption, MsgDecryption, MsgEncryption,
-    SearchOperation, Sign, Verify,
+    SearchOperation, Sign, Verify, VerifySignature,
 };
 use crate::misc::{bytes_to_slice, bytes_to_slice_mut};
 use crate::object::Object;
@@ -493,6 +493,10 @@ fn session_cancel(s_handle: CK_SESSION_HANDLE, flags: CK_FLAGS) -> Result<()> {
     }
     if flags & CKF_VERIFY != 0 {
         if session.cancel_operation::<dyn Verify>().is_err() {
+            res = CKR_OPERATION_CANCEL_FAILED;
+        }
+        /* C_VerifySignatureInit operations have no flag of their own */
+        if session.cancel_operation::<dyn VerifySignature>().is_err() {
             res = CKR_OPERATION_CANCEL_FAILED;
         }
     }
