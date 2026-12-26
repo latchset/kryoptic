@@ -19,6 +19,10 @@ pub struct HashOperation {
     mech: CK_MECHANISM_TYPE,
     /// The underlying OpenSSL digest (algorithm and context).
     hasher: OsslDigest,
+    /// Output length.  Fixed for ordinary hashes; for the SHAKE XOFs
+    /// this is the length requested via CK_SHAKE_PARAMS (or the
+    /// default for the mechanism).
+    outlen: usize,
     /// Enum indicating the internal operation state.
     state: OpIntState,
 }
@@ -27,13 +31,26 @@ impl HashOperation {
     /// Creates a new `HashOperation` for the specified mechanism type.
     /// Determines the OpenSSL algorithm name from the mechanism type.
     pub fn new(mech: CK_MECHANISM_TYPE) -> Result<HashOperation> {
+        Self::new_with_len(mech, None)
+    }
+
+    pub fn new_with_len(
+        mech: CK_MECHANISM_TYPE,
+        outlen: Option<usize>,
+    ) -> Result<HashOperation> {
+        let hasher =
+            OsslDigest::new(osslctx(), mech_type_to_digest_alg(mech)?, None)?;
+        let outlen = match outlen {
+            Some(len) => len,
+            None => crate::hash::hash_size(mech),
+        };
+        if outlen == crate::hash::INVALID_HASH_SIZE {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         Ok(HashOperation {
             mech: mech,
-            hasher: OsslDigest::new(
-                osslctx(),
-                mech_type_to_digest_alg(mech)?,
-                None,
-            )?,
+            hasher: hasher,
+            outlen: outlen,
             state: OpIntState::Initialized,
         })
     }
@@ -85,7 +102,7 @@ impl Digest for HashOperation {
         if self.state != OpIntState::Initialized {
             return Err(CKR_OPERATION_NOT_INITIALIZED)?;
         }
-        if digest.len() != self.hasher.size() {
+        if digest.len() != self.outlen {
             return Err(CKR_GENERAL_ERROR)?;
         }
         self.state = OpIntState::Finalized;
@@ -115,7 +132,7 @@ impl Digest for HashOperation {
         if self.state == OpIntState::Finalized {
             return Err(CKR_OPERATION_NOT_INITIALIZED)?;
         }
-        if digest.len() != self.hasher.size() {
+        if digest.len() != self.outlen {
             return Err(CKR_GENERAL_ERROR)?;
         }
         self.state = OpIntState::Finalized;
@@ -127,6 +144,6 @@ impl Digest for HashOperation {
     }
 
     fn digest_len(&self) -> Result<usize> {
-        Ok(self.hasher.size())
+        Ok(self.outlen)
     }
 }

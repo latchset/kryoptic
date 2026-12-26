@@ -70,7 +70,7 @@ fn mldsa_mech_info(mtype: CK_MECHANISM_TYPE, flags: CK_FLAGS) -> MechanismInfo {
     )
 }
 
-const MLDSA_MECHS_LEN: usize = 11;
+const MLDSA_MECHS_LEN: usize = 13;
 /// Object that holds Mechanisms for MLDSA
 static MLDSA_MECHS: LazyLock<[Box<dyn Mechanism>; MLDSA_MECHS_LEN]> =
     LazyLock::new(|| {
@@ -126,6 +126,18 @@ static MLDSA_MECHS: LazyLock<[Box<dyn Mechanism>; MLDSA_MECHS_LEN]> =
             Box::new(MlDsaMechanism {
                 minfo: mldsa_mech_info(
                     CKM_HASH_ML_DSA_SHA3_512,
+                    CKF_SIGN | CKF_VERIFY,
+                ),
+            }),
+            Box::new(MlDsaMechanism {
+                minfo: mldsa_mech_info(
+                    CKM_HASH_ML_DSA_SHAKE128,
+                    CKF_SIGN | CKF_VERIFY,
+                ),
+            }),
+            Box::new(MlDsaMechanism {
+                minfo: mldsa_mech_info(
+                    CKM_HASH_ML_DSA_SHAKE256,
                     CKF_SIGN | CKF_VERIFY,
                 ),
             }),

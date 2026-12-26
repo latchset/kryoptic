@@ -244,6 +244,8 @@ pub(crate) fn string_to_digest(digest: &CStr) -> Result<DigestAlg, Error> {
 /// Higher level wrapper for Digest operations
 #[derive(Debug)]
 pub struct OsslDigest {
+    /// The digest algorithm.
+    alg: DigestAlg,
     /// The OpenSSL message digest context (`EVP_MD_CTX`).
     ctx: EvpMdCtx,
     /// The OpenSSL message digest algorithm (`EVP_MD`).
@@ -262,6 +264,7 @@ impl OsslDigest {
         let md = EvpMd::new(ctx, digest_to_string(digest))?;
         let size = usize::try_from(unsafe { EVP_MD_get_size(md.as_ptr()) })?;
         let mut dctx = OsslDigest {
+            alg: digest,
             ctx: EvpMdCtx::new()?,
             md: md,
             size: size,
@@ -330,6 +333,24 @@ impl OsslDigest {
     /// No more operations are possible on this object unless `OsslDigest::reset` is
     /// called first.
     pub fn finalize(&mut self, digest: &mut [u8]) -> Result<usize, Error> {
+        /* SHAKE is an XOF: the output length is whatever the caller
+         * asked for, not the fixed size OpenSSL reports for the
+         * algorithm.  EVP_DigestFinalXOF() squeezes exactly
+         * digest.len() bytes. */
+        if matches!(self.alg, DigestAlg::Shake128 | DigestAlg::Shake256) {
+            let ret = unsafe {
+                EVP_DigestFinalXOF(
+                    self.ctx.as_mut_ptr(),
+                    digest.as_mut_ptr(),
+                    digest.len(),
+                )
+            };
+            if ret != 1 {
+                trace_ossl!("EVP_DigestFinalXOF()");
+                return Err(Error::new(ErrorKind::OsslError));
+            }
+            return Ok(digest.len());
+        }
         if digest.len() < self.size {
             return Err(Error::new(ErrorKind::BufferSize));
         }
@@ -372,6 +393,7 @@ impl OsslDigest {
     /// Tries to clone the digest.
     pub fn try_clone(&self) -> Result<Self, Error> {
         Ok(OsslDigest {
+            alg: self.alg,
             ctx: self.ctx.try_clone()?,
             md: self.md.clone(),
             size: self.size,
@@ -410,6 +432,7 @@ impl OsslDigest {
 impl Clone for OsslDigest {
     fn clone(&self) -> Self {
         OsslDigest {
+            alg: self.alg,
             ctx: self.ctx.clone(),
             md: self.md.clone(),
             size: self.size,
