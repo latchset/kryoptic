@@ -432,5 +432,10 @@ fn test_session_cancel() {
         assert_eq!(ret, CKR_OK, "cancel {name}");
     }
 
+    /* TODO: move these to the table above once they are implemented.
+     * Until then they are never active, so the flags must be ignored */
+    let ret = fn_session_cancel(session, CKF_MESSAGE_SIGN | CKF_MESSAGE_VERIFY);
+    assert_eq!(ret, CKR_OK);
+
     testtokn.finalize();
 }
