@@ -459,12 +459,10 @@ fn session_cancel(s_handle: CK_SESSION_HANDLE, flags: CK_FLAGS) -> Result<()> {
         }
     }
     if flags & CKF_MESSAGE_SIGN != 0 {
-        /* TODO */
-        res = CKR_OPERATION_CANCEL_FAILED;
+        /* TODO: not implemented, so never active: ignore the flag */
     }
     if flags & CKF_MESSAGE_VERIFY != 0 {
-        /* TODO */
-        res = CKR_OPERATION_CANCEL_FAILED;
+        /* TODO: not implemented, so never active: ignore the flag */
     }
     if flags & CKF_FIND_OBJECTS != 0 {
         if session.cancel_operation::<dyn SearchOperation>().is_err() {
