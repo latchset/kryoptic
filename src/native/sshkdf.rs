@@ -21,7 +21,7 @@ use crate::session::OpIntState;
 #[derive(Debug)]
 pub struct SSHKDFOperation {
     /// The base PKCS#11 mechanism type for this KDF.
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// Enum indicating the internal operation state.
     state: OpIntState,
     /// The underlying hash mechanism used as the PRF (e.g., CKM_SHA256).
@@ -41,7 +41,10 @@ impl SSHKDFOperation {
     ///
     /// Parses the `KR_SSHKDF_PARAMS` and validates parameters like the PRF
     /// hash mechanism and the derived key type.
-    pub fn new(mech: &CK_MECHANISM) -> Result<SSHKDFOperation> {
+    pub fn new(
+        mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
+    ) -> Result<SSHKDFOperation> {
         let params = mech.get_parameters::<KR_SSHKDF_PARAMS>()?;
 
         if !hash::is_valid_hash(params.prfHashMechanism) {
@@ -59,7 +62,7 @@ impl SSHKDFOperation {
         };
 
         Ok(SSHKDFOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             prf: params.prfHashMechanism,
             key_type: params.derivedKeyType,
@@ -77,8 +80,8 @@ impl SSHKDFOperation {
 }
 
 impl MechOperation for SSHKDFOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -119,7 +122,7 @@ impl Derive for SSHKDFOperation {
             misc::common_derive_data_object(template, objfactories, 0)
         } else {
             misc::common_derive_key_object(
-                self.mech,
+                self.mechinfo.mech_type,
                 key,
                 template,
                 objfactories,

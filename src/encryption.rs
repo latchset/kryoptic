@@ -18,7 +18,7 @@ pub(crate) fn ephemeral_aes_key() -> Object {
     attrs.add_owned_ulong(CKA_VALUE_LEN, 32).unwrap();
     attrs.add_owned_bool(CKA_ENCRYPT, CK_TRUE).unwrap();
     attrs.add_owned_bool(CKA_DECRYPT, CK_TRUE).unwrap();
-    aes::AesMechanism::new(CKM_AES_KEY_GEN, CKF_GENERATE)
+    aes::AesMechanism::new(&aes::AES_KEY_GEN_MECHINFO)
         .generate_key(
             &CK_MECHANISM {
                 mechanism: CKM_AES_KEY_GEN,

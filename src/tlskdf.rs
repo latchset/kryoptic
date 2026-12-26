@@ -17,108 +17,101 @@ use crate::pkcs11::*;
 #[cfg(feature = "fips")]
 use crate::fips::check_fips_state_ok;
 
+//Regular TLS KDF Mechanism Info structs
+macro_rules! tlskdf_mech_info {
+    ($name:ident, $mech_type:expr) => {
+        static $name: MechanismInfo = MechanismInfo {
+            mech_type: $mech_type,
+            info: CK_MECHANISM_INFO {
+                ulMinKeySize: TLS_MASTER_SECRET_SIZE,
+                ulMaxKeySize: TLS_MASTER_SECRET_SIZE,
+                flags: CKF_DERIVE,
+            },
+            key_sizes_kind: KeySizeKind::Bytes,
+            key_type: Some(CKK_GENERIC_SECRET),
+        };
+    };
+}
+
+tlskdf_mech_info!(TLS_KDF_MECHINFO, CKM_TLS_KDF);
+tlskdf_mech_info!(TLS12_KDF_MECHINFO, CKM_TLS12_KDF);
+tlskdf_mech_info!(
+    TLS12_MASTER_KEY_DERIVE_MECHINFO,
+    CKM_TLS12_MASTER_KEY_DERIVE
+);
+tlskdf_mech_info!(
+    TLS12_MASTER_KEY_DERIVE_DH_MECHINFO,
+    CKM_TLS12_MASTER_KEY_DERIVE_DH
+);
+tlskdf_mech_info!(
+    TLS12_EXTENDED_MASTER_KEY_DERIVE_MECHINFO,
+    CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE
+);
+tlskdf_mech_info!(
+    TLS12_EXTENDED_MASTER_KEY_DERIVE_DH_MECHINFO,
+    CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH
+);
+
+macro_rules! tlsmac_mech_info {
+    ($name:ident, $mech_type:expr, $flags:expr) => {
+        static $name: MechanismInfo = MechanismInfo {
+            mech_type: $mech_type,
+            info: CK_MECHANISM_INFO {
+                ulMinKeySize: 0,
+                ulMaxKeySize: 0,
+                flags: $flags,
+            },
+            key_sizes_kind: KeySizeKind::Unused,
+            key_type: None,
+        };
+    };
+}
+
+tlsmac_mech_info!(
+    TLS12_KEY_AND_MAC_DERIVE_MECHINFO,
+    CKM_TLS12_KEY_AND_MAC_DERIVE,
+    CKF_DERIVE
+);
+tlsmac_mech_info!(
+    TLS12_KEY_SAFE_DERIVE_MECHINFO,
+    CKM_TLS12_KEY_SAFE_DERIVE,
+    CKF_DERIVE
+);
+tlsmac_mech_info!(TLS_MAC_MECHINFO, CKM_TLS_MAC, CKF_SIGN | CKF_VERIFY);
+tlsmac_mech_info!(TLS12_MAC_MECHINFO, CKM_TLS12_MAC, CKF_SIGN | CKF_VERIFY);
+
 /// Object that holds Mechanisms for TLS
 static TLS_MECHS: LazyLock<[Box<dyn Mechanism>; 10]> = LazyLock::new(|| {
     [
         Box::new(TLSPRFMechanism {
-            minfo: MechanismInfo::new(
-                CKM_TLS_KDF,
-                TLS_MASTER_SECRET_SIZE as usize,
-                TLS_MASTER_SECRET_SIZE as usize,
-                CKF_DERIVE,
-                KeySizeKind::Bytes,
-                Some(CKK_GENERIC_SECRET),
-            ),
+            mechinfo: &TLS_KDF_MECHINFO,
         }),
         Box::new(TLSPRFMechanism {
-            minfo: MechanismInfo::new(
-                CKM_TLS12_KDF,
-                TLS_MASTER_SECRET_SIZE as usize,
-                TLS_MASTER_SECRET_SIZE as usize,
-                CKF_DERIVE,
-                KeySizeKind::Bytes,
-                Some(CKK_GENERIC_SECRET),
-            ),
+            mechinfo: &TLS12_KDF_MECHINFO,
         }),
         Box::new(TLSPRFMechanism {
-            minfo: MechanismInfo::new(
-                CKM_TLS12_MASTER_KEY_DERIVE,
-                TLS_MASTER_SECRET_SIZE as usize,
-                TLS_MASTER_SECRET_SIZE as usize,
-                CKF_DERIVE,
-                KeySizeKind::Bytes,
-                Some(CKK_GENERIC_SECRET),
-            ),
+            mechinfo: &TLS12_MASTER_KEY_DERIVE_MECHINFO,
         }),
         Box::new(TLSPRFMechanism {
-            minfo: MechanismInfo::new(
-                CKM_TLS12_MASTER_KEY_DERIVE_DH,
-                TLS_MASTER_SECRET_SIZE as usize,
-                TLS_MASTER_SECRET_SIZE as usize,
-                CKF_DERIVE,
-                KeySizeKind::Bytes,
-                Some(CKK_GENERIC_SECRET),
-            ),
+            mechinfo: &TLS12_MASTER_KEY_DERIVE_DH_MECHINFO,
         }),
         Box::new(TLSPRFMechanism {
-            minfo: MechanismInfo::new(
-                CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE,
-                TLS_MASTER_SECRET_SIZE as usize,
-                TLS_MASTER_SECRET_SIZE as usize,
-                CKF_DERIVE,
-                KeySizeKind::Bytes,
-                Some(CKK_GENERIC_SECRET),
-            ),
+            mechinfo: &TLS12_EXTENDED_MASTER_KEY_DERIVE_MECHINFO,
         }),
         Box::new(TLSPRFMechanism {
-            minfo: MechanismInfo::new(
-                CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH,
-                TLS_MASTER_SECRET_SIZE as usize,
-                TLS_MASTER_SECRET_SIZE as usize,
-                CKF_DERIVE,
-                KeySizeKind::Bytes,
-                Some(CKK_GENERIC_SECRET),
-            ),
+            mechinfo: &TLS12_EXTENDED_MASTER_KEY_DERIVE_DH_MECHINFO,
         }),
         Box::new(TLSPRFMechanism {
-            minfo: MechanismInfo::new(
-                CKM_TLS12_KEY_AND_MAC_DERIVE,
-                0,
-                0,
-                CKF_DERIVE,
-                KeySizeKind::Unused,
-                None,
-            ),
+            mechinfo: &TLS12_KEY_AND_MAC_DERIVE_MECHINFO,
         }),
         Box::new(TLSPRFMechanism {
-            minfo: MechanismInfo::new(
-                CKM_TLS12_KEY_SAFE_DERIVE,
-                0,
-                0,
-                CKF_DERIVE,
-                KeySizeKind::Unused,
-                None,
-            ),
+            mechinfo: &TLS12_KEY_SAFE_DERIVE_MECHINFO,
         }),
         Box::new(TLSPRFMechanism {
-            minfo: MechanismInfo::new(
-                CKM_TLS_MAC,
-                0,
-                0,
-                CKF_SIGN | CKF_VERIFY,
-                KeySizeKind::Unused,
-                None,
-            ),
+            mechinfo: &TLS_MAC_MECHINFO,
         }),
         Box::new(TLSPRFMechanism {
-            minfo: MechanismInfo::new(
-                CKM_TLS12_MAC,
-                0,
-                0,
-                CKF_SIGN | CKF_VERIFY,
-                KeySizeKind::Unused,
-                None,
-            ),
+            mechinfo: &TLS12_MAC_MECHINFO,
         }),
     ]
 });
@@ -126,19 +119,18 @@ static TLS_MECHS: LazyLock<[Box<dyn Mechanism>; 10]> = LazyLock::new(|| {
 /// Registers all TLS mechanisms
 pub fn register(mechs: &mut Mechanisms, _: &mut ObjectFactories) {
     for mbox in &(*TLS_MECHS) {
-        let mtype = (*mbox).mechinfo().mech_type();
-        mechs.add_mechanism(mtype, mbox);
+        mechs.add_mechanism((*mbox).mechinfo().mech_type, mbox);
     }
 }
 
 #[derive(Debug)]
 struct TLSPRFMechanism {
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl Mechanism for TLSPRFMechanism {
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        self.mechinfo
     }
 
     fn derive_operation(&self, mech: &CK_MECHANISM) -> Result<Box<dyn Derive>> {
@@ -154,14 +146,16 @@ impl Mechanism for TLSPRFMechanism {
         match mech.mechanism {
             CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE
             | CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH => {
-                Ok(Box::new(TLSKDFOperation::new(mech)?))
+                Ok(Box::new(TLSKDFOperation::new(mech, self.mechinfo)?))
             }
             CKM_TLS12_MASTER_KEY_DERIVE
             | CKM_TLS12_MASTER_KEY_DERIVE_DH
             | CKM_TLS12_KEY_AND_MAC_DERIVE
             | CKM_TLS12_KEY_SAFE_DERIVE
             | CKM_TLS12_KDF
-            | CKM_TLS_KDF => Ok(Box::new(TLSKDFOperation::new(mech)?)),
+            | CKM_TLS_KDF => {
+                Ok(Box::new(TLSKDFOperation::new(mech, self.mechinfo)?))
+            }
             _ => Err(CKR_MECHANISM_INVALID)?,
         }
     }
@@ -180,7 +174,7 @@ impl Mechanism for TLSPRFMechanism {
         }
         match mech.mechanism {
             CKM_TLS_MAC | CKM_TLS12_MAC => {
-                Ok(Box::new(TLSMACOperation::new(mech, key)?))
+                Ok(Box::new(TLSMACOperation::new(mech, self.mechinfo, key)?))
             }
             _ => Err(CKR_MECHANISM_INVALID)?,
         }
@@ -200,7 +194,7 @@ impl Mechanism for TLSPRFMechanism {
         }
         match mech.mechanism {
             CKM_TLS_MAC | CKM_TLS12_MAC => {
-                Ok(Box::new(TLSMACOperation::new(mech, key)?))
+                Ok(Box::new(TLSMACOperation::new(mech, self.mechinfo, key)?))
             }
             _ => Err(CKR_MECHANISM_INVALID)?,
         }

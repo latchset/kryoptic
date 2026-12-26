@@ -32,6 +32,7 @@ pub const MAX_AES_SIZE_BYTES: usize = 32; /* 256 bits */
 const AES_CIPHER_FLAGS: CK_FLAGS =
     CKF_ENCRYPT | CKF_DECRYPT | CKF_WRAP | CKF_UNWRAP;
 
+#[cfg(not(feature = "fips"))]
 const AES_CIPHER_ONLY: CK_FLAGS = CKF_ENCRYPT | CKF_DECRYPT;
 
 const AES_AEAD_CIPHER_FLAGS: CK_FLAGS = CKF_ENCRYPT
@@ -44,6 +45,70 @@ const AES_AEAD_CIPHER_FLAGS: CK_FLAGS = CKF_ENCRYPT
 
 const AES_MAC_FLAGS: CK_FLAGS = CKF_SIGN | CKF_VERIFY;
 
+// AES Mechanism Info structs
+macro_rules! aes_mech_info {
+    ($name:ident, $mech_type:expr, $flags:expr) => {
+        pub(crate) static $name: MechanismInfo = MechanismInfo {
+            mech_type: $mech_type,
+            info: CK_MECHANISM_INFO {
+                ulMinKeySize: MIN_AES_SIZE_BYTES as CK_ULONG,
+                ulMaxKeySize: MAX_AES_SIZE_BYTES as CK_ULONG,
+                flags: $flags,
+            },
+            key_sizes_kind: KeySizeKind::Bytes,
+            key_type: Some(CKK_AES),
+        };
+    };
+}
+
+aes_mech_info!(AES_ECB_MECHINFO, CKM_AES_ECB, AES_CIPHER_FLAGS);
+aes_mech_info!(AES_CBC_MECHINFO, CKM_AES_CBC, AES_CIPHER_FLAGS);
+aes_mech_info!(AES_CBC_PAD_MECHINFO, CKM_AES_CBC_PAD, AES_CIPHER_FLAGS);
+aes_mech_info!(AES_CTR_MECHINFO, CKM_AES_CTR, AES_CIPHER_FLAGS);
+aes_mech_info!(AES_CTS_MECHINFO, CKM_AES_CTS, AES_CIPHER_FLAGS);
+aes_mech_info!(AES_KEY_WRAP_MECHINFO, CKM_AES_KEY_WRAP, AES_CIPHER_FLAGS);
+aes_mech_info!(
+    AES_KEY_WRAP_KWP_MECHINFO,
+    CKM_AES_KEY_WRAP_KWP,
+    AES_CIPHER_FLAGS
+);
+aes_mech_info!(
+    AES_KEY_WRAP_PKCS7_MECHINFO,
+    CKM_AES_KEY_WRAP_PKCS7,
+    AES_CIPHER_FLAGS
+);
+aes_mech_info!(AES_GCM_MECHINFO, CKM_AES_GCM, AES_AEAD_CIPHER_FLAGS);
+aes_mech_info!(AES_CCM_MECHINFO, CKM_AES_CCM, AES_AEAD_CIPHER_FLAGS);
+aes_mech_info!(AES_KEY_GEN_MECHINFO, CKM_AES_KEY_GEN, CKF_GENERATE);
+aes_mech_info!(
+    AES_ECB_ENCRYPT_DATA_MECHINFO,
+    CKM_AES_ECB_ENCRYPT_DATA,
+    CKF_DERIVE
+);
+aes_mech_info!(
+    AES_CBC_ENCRYPT_DATA_MECHINFO,
+    CKM_AES_CBC_ENCRYPT_DATA,
+    CKF_DERIVE
+);
+aes_mech_info!(AES_CMAC_MECHINFO, CKM_AES_CMAC, AES_MAC_FLAGS);
+aes_mech_info!(
+    AES_CMAC_GENERAL_MECHINFO,
+    CKM_AES_CMAC_GENERAL,
+    AES_MAC_FLAGS
+);
+#[cfg(not(feature = "fips"))]
+aes_mech_info!(AES_MAC_MECHINFO, CKM_AES_MAC, AES_MAC_FLAGS);
+#[cfg(not(feature = "fips"))]
+aes_mech_info!(AES_MAC_GENERAL_MECHINFO, CKM_AES_MAC_GENERAL, AES_MAC_FLAGS);
+#[cfg(not(feature = "fips"))]
+aes_mech_info!(AES_OFB_MECHINFO, CKM_AES_OFB, AES_CIPHER_ONLY);
+#[cfg(not(feature = "fips"))]
+aes_mech_info!(AES_CFB128_MECHINFO, CKM_AES_CFB128, AES_CIPHER_ONLY);
+#[cfg(not(feature = "fips"))]
+aes_mech_info!(AES_CFB1_MECHINFO, CKM_AES_CFB1, AES_CIPHER_ONLY);
+#[cfg(not(feature = "fips"))]
+aes_mech_info!(AES_CFB8_MECHINFO, CKM_AES_CFB8, AES_CIPHER_ONLY);
+
 #[cfg(feature = "fips")]
 const AES_MECHS_LEN: usize = 15;
 #[cfg(not(feature = "fips"))]
@@ -52,36 +117,33 @@ const AES_MECHS_LEN: usize = 21;
 pub(crate) static AES_MECHS: LazyLock<[Box<dyn Mechanism>; AES_MECHS_LEN]> =
     LazyLock::new(|| {
         [
-            Box::new(AesMechanism::new(CKM_AES_ECB, AES_CIPHER_FLAGS)),
-            Box::new(AesMechanism::new(CKM_AES_CBC, AES_CIPHER_FLAGS)),
-            Box::new(AesMechanism::new(CKM_AES_CBC_PAD, AES_CIPHER_FLAGS)),
-            Box::new(AesMechanism::new(CKM_AES_CTR, AES_CIPHER_FLAGS)),
-            Box::new(AesMechanism::new(CKM_AES_CTS, AES_CIPHER_FLAGS)),
-            Box::new(AesMechanism::new(CKM_AES_KEY_WRAP, AES_CIPHER_FLAGS)),
-            Box::new(AesMechanism::new(CKM_AES_KEY_WRAP_KWP, AES_CIPHER_FLAGS)),
-            Box::new(AesMechanism::new(
-                CKM_AES_KEY_WRAP_PKCS7,
-                AES_CIPHER_FLAGS,
-            )),
-            Box::new(AesMechanism::new(CKM_AES_GCM, AES_AEAD_CIPHER_FLAGS)),
-            Box::new(AesMechanism::new(CKM_AES_CCM, AES_AEAD_CIPHER_FLAGS)),
-            Box::new(AesMechanism::new(CKM_AES_KEY_GEN, CKF_GENERATE)),
-            Box::new(AesMechanism::new(CKM_AES_ECB_ENCRYPT_DATA, CKF_DERIVE)),
-            Box::new(AesMechanism::new(CKM_AES_CBC_ENCRYPT_DATA, CKF_DERIVE)),
-            Box::new(AesMechanism::new(CKM_AES_CMAC, AES_MAC_FLAGS)),
-            Box::new(AesMechanism::new(CKM_AES_CMAC_GENERAL, AES_MAC_FLAGS)),
+            Box::new(AesMechanism::new(&AES_ECB_MECHINFO)),
+            Box::new(AesMechanism::new(&AES_CBC_MECHINFO)),
+            Box::new(AesMechanism::new(&AES_CBC_PAD_MECHINFO)),
+            Box::new(AesMechanism::new(&AES_CTR_MECHINFO)),
+            Box::new(AesMechanism::new(&AES_CTS_MECHINFO)),
+            Box::new(AesMechanism::new(&AES_KEY_WRAP_MECHINFO)),
+            Box::new(AesMechanism::new(&AES_KEY_WRAP_KWP_MECHINFO)),
+            Box::new(AesMechanism::new(&AES_KEY_WRAP_PKCS7_MECHINFO)),
+            Box::new(AesMechanism::new(&AES_GCM_MECHINFO)),
+            Box::new(AesMechanism::new(&AES_CCM_MECHINFO)),
+            Box::new(AesMechanism::new(&AES_KEY_GEN_MECHINFO)),
+            Box::new(AesMechanism::new(&AES_ECB_ENCRYPT_DATA_MECHINFO)),
+            Box::new(AesMechanism::new(&AES_CBC_ENCRYPT_DATA_MECHINFO)),
+            Box::new(AesMechanism::new(&AES_CMAC_MECHINFO)),
+            Box::new(AesMechanism::new(&AES_CMAC_GENERAL_MECHINFO)),
             #[cfg(not(feature = "fips"))]
-            Box::new(AesMechanism::new(CKM_AES_MAC, AES_MAC_FLAGS)),
+            Box::new(AesMechanism::new(&AES_MAC_MECHINFO)),
             #[cfg(not(feature = "fips"))]
-            Box::new(AesMechanism::new(CKM_AES_MAC_GENERAL, AES_MAC_FLAGS)),
+            Box::new(AesMechanism::new(&AES_MAC_GENERAL_MECHINFO)),
             #[cfg(not(feature = "fips"))]
-            Box::new(AesMechanism::new(CKM_AES_OFB, AES_CIPHER_ONLY)),
+            Box::new(AesMechanism::new(&AES_OFB_MECHINFO)),
             #[cfg(not(feature = "fips"))]
-            Box::new(AesMechanism::new(CKM_AES_CFB128, AES_CIPHER_ONLY)),
+            Box::new(AesMechanism::new(&AES_CFB128_MECHINFO)),
             #[cfg(not(feature = "fips"))]
-            Box::new(AesMechanism::new(CKM_AES_CFB1, AES_CIPHER_ONLY)),
+            Box::new(AesMechanism::new(&AES_CFB1_MECHINFO)),
             #[cfg(not(feature = "fips"))]
-            Box::new(AesMechanism::new(CKM_AES_CFB8, AES_CIPHER_ONLY)),
+            Box::new(AesMechanism::new(&AES_CFB8_MECHINFO)),
         ]
     });
 
@@ -93,7 +155,7 @@ static AES_KEY_FACTORY: LazyLock<Box<dyn ObjectFactory>> =
 pub fn register(mechs: &mut Mechanisms, ot: &mut ObjectFactories) {
     let kdf_mechs = AesKDFOperation::available_mechanisms();
     for mbox in &(*AES_MECHS) {
-        let mtype = (*mbox).mechinfo().mech_type();
+        let mtype = (*mbox).mechinfo().mech_type;
         if AesOperation::IMPL_MECHS.contains(&mtype)
             || AesMacOperation::IMPL_MECHS.contains(&mtype)
             || AesCmacOperation::IMPL_MECHS.contains(&mtype)
@@ -270,33 +332,18 @@ impl SecretKeyFactory for AesKeyFactory {
 
 #[derive(Debug)]
 pub(crate) struct AesMechanism {
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl AesMechanism {
-    pub fn new(mech: CK_MECHANISM_TYPE, flags: CK_FLAGS) -> AesMechanism {
-        let (min, max, kt) =
-            if mech == CKM_AES_XTS || mech == CKM_AES_XTS_KEY_GEN {
-                (MIN_AES_SIZE_BYTES * 2, MAX_AES_SIZE_BYTES * 2, CKK_AES_XTS)
-            } else {
-                (MIN_AES_SIZE_BYTES, MAX_AES_SIZE_BYTES, CKK_AES)
-            };
-        AesMechanism {
-            minfo: MechanismInfo::new(
-                mech,
-                min,
-                max,
-                flags,
-                KeySizeKind::Bytes,
-                Some(kt),
-            ),
-        }
+    pub fn new(mechinfo: &'static MechanismInfo) -> AesMechanism {
+        AesMechanism { mechinfo: mechinfo }
     }
 }
 
 impl Mechanism for AesMechanism {
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        self.mechinfo
     }
 
     fn encryption_new(
@@ -304,6 +351,9 @@ impl Mechanism for AesMechanism {
         mech: &CK_MECHANISM,
         key: &Object,
     ) -> Result<Box<dyn Encryption>> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_ENCRYPT != CKF_ENCRYPT {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -311,7 +361,11 @@ impl Mechanism for AesMechanism {
             Ok(_) => (),
             Err(e) => return Err(e),
         }
-        Ok(Box::new(AesOperation::encrypt_new(mech, key)?))
+        Ok(Box::new(AesOperation::encrypt_new(
+            mech,
+            self.mechinfo,
+            key,
+        )?))
     }
 
     fn decryption_new(
@@ -319,6 +373,9 @@ impl Mechanism for AesMechanism {
         mech: &CK_MECHANISM,
         key: &Object,
     ) -> Result<Box<dyn Decryption>> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_DECRYPT != CKF_DECRYPT {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -326,7 +383,11 @@ impl Mechanism for AesMechanism {
             Ok(_) => (),
             Err(e) => return Err(e),
         }
-        Ok(Box::new(AesOperation::decrypt_new(mech, key)?))
+        Ok(Box::new(AesOperation::decrypt_new(
+            mech,
+            self.mechinfo,
+            key,
+        )?))
     }
 
     /// Implements the AES Key generation mechanism
@@ -374,6 +435,9 @@ impl Mechanism for AesMechanism {
         data: &mut [u8],
         key_template: &Box<dyn ObjectFactory>,
     ) -> Result<usize> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_WRAP != CKF_WRAP {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -387,6 +451,7 @@ impl Mechanism for AesMechanism {
 
         AesOperation::wrap(
             mech,
+            self.mechinfo,
             wrapping_key,
             key_template.as_key_factory()?.export_for_wrapping(key)?,
             data,
@@ -406,6 +471,9 @@ impl Mechanism for AesMechanism {
         template: &[CK_ATTRIBUTE],
         key_template: &Box<dyn ObjectFactory>,
     ) -> Result<Object> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_UNWRAP != CKF_UNWRAP {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -417,7 +485,8 @@ impl Mechanism for AesMechanism {
             Err(e) => return Err(e),
         }
 
-        let keydata = AesOperation::unwrap(mech, wrapping_key, data)?;
+        let keydata =
+            AesOperation::unwrap(mech, self.mechinfo, wrapping_key, data)?;
         key_template
             .as_key_factory()?
             .import_from_wrapped(keydata, template)
@@ -429,6 +498,9 @@ impl Mechanism for AesMechanism {
     /// (Version 3.1)
 
     fn derive_operation(&self, mech: &CK_MECHANISM) -> Result<Box<dyn Derive>> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_DERIVE != CKF_DERIVE {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -437,12 +509,12 @@ impl Mechanism for AesMechanism {
             CKM_AES_ECB_ENCRYPT_DATA => {
                 let params =
                     mech.get_parameters::<CK_KEY_DERIVATION_STRING_DATA>()?;
-                AesKDFOperation::aes_ecb_new(params)?
+                AesKDFOperation::aes_ecb_new(self.mechinfo, params)?
             }
             CKM_AES_CBC_ENCRYPT_DATA => {
                 let params =
                     mech.get_parameters::<CK_AES_CBC_ENCRYPT_DATA_PARAMS>()?;
-                AesKDFOperation::aes_cbc_new(params)?
+                AesKDFOperation::aes_cbc_new(self.mechinfo, params)?
             }
             _ => return Err(CKR_MECHANISM_INVALID)?,
         };
@@ -459,15 +531,18 @@ impl Mechanism for AesMechanism {
         /* the mechanism advertises only SIGN/VERIFY to the callers
          * DERIVE is a mediated operation so it is not advertised
          * and we do not check it against self.minfo.info nor the key */
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if op_type != CKF_DERIVE {
             return Err(CKR_MECHANISM_INVALID)?;
         }
-        match mech.mechanism {
-            CKM_AES_CMAC | CKM_AES_CMAC_GENERAL => {
-                Ok(Box::new(AesCmacOperation::init(mech, key, None)?))
-            }
-            _ => Err(CKR_MECHANISM_INVALID)?,
-        }
+        Ok(Box::new(AesCmacOperation::init(
+            mech,
+            self.mechinfo,
+            key,
+            None,
+        )?))
     }
 
     /// Implements AES MAC/CMAC operation (Sign)
@@ -481,6 +556,9 @@ impl Mechanism for AesMechanism {
         mech: &CK_MECHANISM,
         key: &Object,
     ) -> Result<Box<dyn Sign>> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_SIGN != CKF_SIGN {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -490,12 +568,12 @@ impl Mechanism for AesMechanism {
         }
         match mech.mechanism {
             #[cfg(not(feature = "fips"))]
-            CKM_AES_MAC | CKM_AES_MAC_GENERAL => {
-                Ok(Box::new(AesMacOperation::init(mech, key, None)?))
-            }
-            CKM_AES_CMAC | CKM_AES_CMAC_GENERAL => {
-                Ok(Box::new(AesCmacOperation::init(mech, key, None)?))
-            }
+            CKM_AES_MAC | CKM_AES_MAC_GENERAL => Ok(Box::new(
+                AesMacOperation::init(mech, self.mechinfo, key, None)?,
+            )),
+            CKM_AES_CMAC | CKM_AES_CMAC_GENERAL => Ok(Box::new(
+                AesCmacOperation::init(mech, self.mechinfo, key, None)?,
+            )),
             _ => Err(CKR_MECHANISM_INVALID)?,
         }
     }
@@ -511,6 +589,9 @@ impl Mechanism for AesMechanism {
         mech: &CK_MECHANISM,
         key: &Object,
     ) -> Result<Box<dyn Verify>> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_VERIFY != CKF_VERIFY {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -520,12 +601,12 @@ impl Mechanism for AesMechanism {
         }
         match mech.mechanism {
             #[cfg(not(feature = "fips"))]
-            CKM_AES_MAC | CKM_AES_MAC_GENERAL => {
-                Ok(Box::new(AesMacOperation::init(mech, key, None)?))
-            }
-            CKM_AES_CMAC | CKM_AES_CMAC_GENERAL => {
-                Ok(Box::new(AesCmacOperation::init(mech, key, None)?))
-            }
+            CKM_AES_MAC | CKM_AES_MAC_GENERAL => Ok(Box::new(
+                AesMacOperation::init(mech, self.mechinfo, key, None)?,
+            )),
+            CKM_AES_CMAC | CKM_AES_CMAC_GENERAL => Ok(Box::new(
+                AesCmacOperation::init(mech, self.mechinfo, key, None)?,
+            )),
             _ => Err(CKR_MECHANISM_INVALID)?,
         }
     }
@@ -536,6 +617,9 @@ impl Mechanism for AesMechanism {
         key: &Object,
         signature: &[u8],
     ) -> Result<Box<dyn VerifySignature>> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_VERIFY != CKF_VERIFY {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -546,11 +630,21 @@ impl Mechanism for AesMechanism {
         match mech.mechanism {
             #[cfg(not(feature = "fips"))]
             CKM_AES_MAC | CKM_AES_MAC_GENERAL => {
-                Ok(Box::new(AesMacOperation::init(mech, key, Some(signature))?))
+                Ok(Box::new(AesMacOperation::init(
+                    mech,
+                    self.mechinfo,
+                    key,
+                    Some(signature),
+                )?))
             }
-            CKM_AES_CMAC | CKM_AES_CMAC_GENERAL => Ok(Box::new(
-                AesCmacOperation::init(mech, key, Some(signature))?,
-            )),
+            CKM_AES_CMAC | CKM_AES_CMAC_GENERAL => {
+                Ok(Box::new(AesCmacOperation::init(
+                    mech,
+                    self.mechinfo,
+                    key,
+                    Some(signature),
+                )?))
+            }
             _ => Err(CKR_MECHANISM_INVALID)?,
         }
     }
@@ -560,6 +654,9 @@ impl Mechanism for AesMechanism {
         mech: &CK_MECHANISM,
         key: &Object,
     ) -> Result<Box<dyn MsgEncryption>> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_MESSAGE_ENCRYPT == 0 {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -567,7 +664,10 @@ impl Mechanism for AesMechanism {
             Ok(_) => (),
             Err(e) => return Err(e),
         }
-        Ok(Box::new(AesOperation::msg_encrypt_init(mech, key)?))
+        Ok(Box::new(AesOperation::msg_encrypt_init(
+            self.mechinfo,
+            key,
+        )?))
     }
 
     fn msg_decryption_op(
@@ -575,6 +675,9 @@ impl Mechanism for AesMechanism {
         mech: &CK_MECHANISM,
         key: &Object,
     ) -> Result<Box<dyn MsgDecryption>> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_MESSAGE_DECRYPT == 0 {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -582,7 +685,10 @@ impl Mechanism for AesMechanism {
             Ok(_) => (),
             Err(e) => return Err(e),
         }
-        Ok(Box::new(AesOperation::msg_decrypt_init(mech, key)?))
+        Ok(Box::new(AesOperation::msg_decrypt_init(
+            self.mechinfo,
+            key,
+        )?))
     }
 }
 
@@ -594,7 +700,7 @@ impl Mechanism for AesMechanism {
 
 #[derive(Debug)]
 struct AesKDFOperation<'a> {
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     state: OpIntState,
     iv: Vec<u8>,
     data: &'a [u8],
@@ -617,6 +723,7 @@ impl AesKDFOperation<'_> {
 
     /// Instantiates a new CKM_AES_ECB based KDF operation
     fn aes_ecb_new<'a>(
+        mechinfo: &'static MechanismInfo,
         params: CK_KEY_DERIVATION_STRING_DATA,
     ) -> Result<AesKDFOperation<'a>> {
         if params.pData == std::ptr::null_mut()
@@ -626,7 +733,7 @@ impl AesKDFOperation<'_> {
             return Err(CKR_MECHANISM_PARAM_INVALID)?;
         }
         Ok(AesKDFOperation {
-            mech: CKM_AES_ECB,
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             iv: Vec::new(),
             data: bytes_to_slice(params.pData, usize::try_from(params.ulLen)?),
@@ -637,6 +744,7 @@ impl AesKDFOperation<'_> {
 
     /// Instantiates a new CKM_AES_CBC based KDF operation
     fn aes_cbc_new<'a>(
+        mechinfo: &'static MechanismInfo,
         params: CK_AES_CBC_ENCRYPT_DATA_PARAMS,
     ) -> Result<AesKDFOperation<'a>> {
         if params.pData == std::ptr::null_mut()
@@ -646,7 +754,7 @@ impl AesKDFOperation<'_> {
             return Err(CKR_MECHANISM_PARAM_INVALID)?;
         }
         Ok(AesKDFOperation {
-            mech: CKM_AES_CBC,
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             /* params is a local copy, so the IV must be copied too */
             iv: params.iv.to_vec(),
@@ -658,8 +766,8 @@ impl AesKDFOperation<'_> {
 }
 
 impl MechOperation for AesKDFOperation<'_> {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -685,11 +793,19 @@ impl Derive for AesKDFOperation<'_> {
             objfactories.get_obj_factory_from_key_template(template)?;
         let mut obj = factory.as_key_factory()?.key_derive(
             template,
-            KeyOrigin::Derive(self.mech, key, DerivePolicy::Independent),
+            KeyOrigin::Derive(
+                self.mechinfo.mech_type,
+                key,
+                DerivePolicy::Independent,
+            ),
         )?;
 
         let mechanism = CK_MECHANISM {
-            mechanism: self.mech,
+            mechanism: match self.mechinfo.mech_type {
+                CKM_AES_ECB_ENCRYPT_DATA => CKM_AES_ECB,
+                CKM_AES_CBC_ENCRYPT_DATA => CKM_AES_CBC,
+                _ => return Err(CKR_GENERAL_ERROR)?,
+            },
             pParameter: if self.iv.len() > 0 {
                 self.iv.as_ptr() as CK_VOID_PTR
             } else {
@@ -697,7 +813,12 @@ impl Derive for AesKDFOperation<'_> {
             },
             ulParameterLen: CK_ULONG::try_from(self.iv.len())?,
         };
-        let mut op = AesOperation::encrypt_new(&mechanism, key)?;
+        let mechinfo = match mechanism.mechanism {
+            CKM_AES_ECB => &AES_ECB_MECHINFO,
+            CKM_AES_CBC => &AES_CBC_MECHINFO,
+            _ => return Err(CKR_GENERAL_ERROR)?,
+        };
+        let mut op = AesOperation::encrypt_new(&mechanism, mechinfo, key)?;
 
         let keysize = op.encryption_len(self.data.len(), false)?;
 

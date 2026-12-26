@@ -1157,52 +1157,14 @@ pub enum KeySizeKind {
     Bits,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct MechanismInfo {
     /// The Mechanism Type
-    mech_type: CK_MECHANISM_TYPE,
+    pub mech_type: CK_MECHANISM_TYPE,
     /// The standard PKCS#11 mechanism info
-    info: CK_MECHANISM_INFO,
+    pub info: CK_MECHANISM_INFO,
     /// How to interpret the std Min|MaxKeySize in the info field
-    key_sizes_kind: KeySizeKind,
+    pub key_sizes_kind: KeySizeKind,
     /// Key type associated with this mechanism, if any
-    key_type: Option<CK_KEY_TYPE>,
-}
-
-impl MechanismInfo {
-    pub fn new(
-        mechanism: CK_MECHANISM_TYPE,
-        min_key_size: usize,
-        max_key_size: usize,
-        flags: CK_FLAGS,
-        ks_kind: KeySizeKind,
-        key_type: Option<CK_KEY_TYPE>,
-    ) -> MechanismInfo {
-        MechanismInfo {
-            mech_type: mechanism,
-            info: CK_MECHANISM_INFO {
-                ulMinKeySize: CK_ULONG::try_from(min_key_size).unwrap(),
-                ulMaxKeySize: CK_ULONG::try_from(max_key_size).unwrap(),
-                flags: flags,
-            },
-            key_sizes_kind: ks_kind,
-            key_type: key_type,
-        }
-    }
-
-    pub fn mech_type(&self) -> CK_MECHANISM_TYPE {
-        self.mech_type
-    }
-
-    pub fn info(&self) -> &CK_MECHANISM_INFO {
-        &self.info
-    }
-
-    pub fn key_type(&self) -> Option<CK_KEY_TYPE> {
-        self.key_type
-    }
-
-    pub fn key_sizes_kind(&self) -> KeySizeKind {
-        self.key_sizes_kind
-    }
+    pub key_type: Option<CK_KEY_TYPE>,
 }

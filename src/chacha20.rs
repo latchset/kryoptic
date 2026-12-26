@@ -40,7 +40,7 @@ use crate::pkcs11::*;
 /// ChaCha20 key size (256 bits), fixed by RFC 8439.
 pub const CHACHA20_KEY_SIZE: usize = 32;
 
-/// Object that holds ChaCha20 Mechanisms
+/// Objects that holds ChaCha20 Mechanisms
 ///
 /// `CKM_CHACHA20_POLY1305` gets its own entry, with the extra
 /// `CKF_MESSAGE_ENCRYPT`/`CKF_MESSAGE_DECRYPT`/`CKF_MULTI_MESSAGE` flags:
@@ -55,42 +55,55 @@ pub const CHACHA20_KEY_SIZE: usize = 32;
 /// use bits to report accepted key sizes, this is to conform to PKCS#11
 /// spec which define length in bits (256) but explicitly says that the
 /// range is in bytes in "6.58.4 ChaCha20 key generation"
+
+static CHACHA20_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_CHACHA20,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: CHACHA20_KEY_SIZE as CK_ULONG * 8,
+        ulMaxKeySize: CHACHA20_KEY_SIZE as CK_ULONG * 8,
+        flags: CKF_ENCRYPT | CKF_DECRYPT,
+    },
+    key_sizes_kind: KeySizeKind::Bits,
+    key_type: Some(CKK_CHACHA20),
+};
+
+static CHACHA20_POLY1305_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_CHACHA20_POLY1305,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: CHACHA20_KEY_SIZE as CK_ULONG * 8,
+        ulMaxKeySize: CHACHA20_KEY_SIZE as CK_ULONG * 8,
+        flags: CKF_ENCRYPT
+            | CKF_DECRYPT
+            | CKF_MESSAGE_ENCRYPT
+            | CKF_MESSAGE_DECRYPT
+            | CKF_MULTI_MESSAGE,
+    },
+    key_sizes_kind: KeySizeKind::Bits,
+    key_type: Some(CKK_CHACHA20),
+};
+
+static CHACHA20_KEY_GEN_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_CHACHA20_KEY_GEN,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: CHACHA20_KEY_SIZE as CK_ULONG,
+        ulMaxKeySize: CHACHA20_KEY_SIZE as CK_ULONG,
+        flags: CKF_GENERATE,
+    },
+    key_sizes_kind: KeySizeKind::Bytes,
+    key_type: Some(CKK_CHACHA20),
+};
+
 pub(crate) static CHACHA20_MECHS: LazyLock<[Box<dyn Mechanism>; 3]> =
     LazyLock::new(|| {
         [
             Box::new(ChaCha20Mechanism {
-                minfo: MechanismInfo::new(
-                    CKM_CHACHA20,
-                    CHACHA20_KEY_SIZE * 8,
-                    CHACHA20_KEY_SIZE * 8,
-                    CKF_ENCRYPT | CKF_DECRYPT,
-                    KeySizeKind::Bits,
-                    Some(CKK_CHACHA20),
-                ),
+                mechinfo: &CHACHA20_MECHINFO,
             }),
             Box::new(ChaCha20Mechanism {
-                minfo: MechanismInfo::new(
-                    CKM_CHACHA20_POLY1305,
-                    CHACHA20_KEY_SIZE * 8,
-                    CHACHA20_KEY_SIZE * 8,
-                    CKF_ENCRYPT
-                        | CKF_DECRYPT
-                        | CKF_MESSAGE_ENCRYPT
-                        | CKF_MESSAGE_DECRYPT
-                        | CKF_MULTI_MESSAGE,
-                    KeySizeKind::Bits,
-                    Some(CKK_CHACHA20),
-                ),
+                mechinfo: &CHACHA20_POLY1305_MECHINFO,
             }),
             Box::new(ChaCha20Mechanism {
-                minfo: MechanismInfo::new(
-                    CKM_CHACHA20_KEY_GEN,
-                    CHACHA20_KEY_SIZE,
-                    CHACHA20_KEY_SIZE,
-                    CKF_GENERATE,
-                    KeySizeKind::Bytes,
-                    Some(CKK_CHACHA20),
-                ),
+                mechinfo: &CHACHA20_KEY_GEN_MECHINFO,
             }),
         ]
     });
@@ -102,7 +115,7 @@ static CHACHA20_KEY_FACTORY: LazyLock<Box<dyn ObjectFactory>> =
 /// Registers all implemented ChaCha20 Mechanisms and Factories
 pub fn register(mechs: &mut Mechanisms, ot: &mut ObjectFactories) {
     for mbox in &(*CHACHA20_MECHS) {
-        let mtype = (*mbox).mechinfo().mech_type();
+        let mtype = (*mbox).mechinfo().mech_type;
         if ChaChaOperation::IMPL_MECHS.contains(&mtype) {
             mechs.add_mechanism(mtype, mbox);
         }
@@ -228,12 +241,12 @@ impl SecretKeyFactory for ChaCha20KeyFactory {
 /// until they complete.
 #[derive(Debug)]
 pub(crate) struct ChaCha20Mechanism {
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl Mechanism for ChaCha20Mechanism {
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        self.mechinfo
     }
 
     fn encryption_new(
@@ -245,7 +258,11 @@ impl Mechanism for ChaCha20Mechanism {
             return Err(CKR_MECHANISM_INVALID)?;
         }
         key.check_key_ops(CKO_SECRET_KEY, CKK_CHACHA20, CKA_ENCRYPT)?;
-        Ok(Box::new(ChaChaOperation::encrypt_new(mech, key)?))
+        Ok(Box::new(ChaChaOperation::encrypt_new(
+            mech,
+            self.mechinfo,
+            key,
+        )?))
     }
 
     fn decryption_new(
@@ -257,7 +274,11 @@ impl Mechanism for ChaCha20Mechanism {
             return Err(CKR_MECHANISM_INVALID)?;
         }
         key.check_key_ops(CKO_SECRET_KEY, CKK_CHACHA20, CKA_DECRYPT)?;
-        Ok(Box::new(ChaChaOperation::decrypt_new(mech, key)?))
+        Ok(Box::new(ChaChaOperation::decrypt_new(
+            mech,
+            self.mechinfo,
+            key,
+        )?))
     }
 
     /// Implements the ChaCha20 Key generation mechanism (`CKM_CHACHA20_KEY_GEN`)
@@ -292,7 +313,11 @@ impl Mechanism for ChaCha20Mechanism {
             return Err(CKR_MECHANISM_INVALID)?;
         }
         key.check_key_ops(CKO_SECRET_KEY, CKK_CHACHA20, CKA_ENCRYPT)?;
-        Ok(Box::new(ChaChaOperation::msg_encrypt_init(mech, key)?))
+        Ok(Box::new(ChaChaOperation::msg_encrypt_init(
+            mech,
+            self.mechinfo,
+            key,
+        )?))
     }
 
     fn msg_decryption_op(
@@ -304,6 +329,10 @@ impl Mechanism for ChaCha20Mechanism {
             return Err(CKR_MECHANISM_INVALID)?;
         }
         key.check_key_ops(CKO_SECRET_KEY, CKK_CHACHA20, CKA_DECRYPT)?;
-        Ok(Box::new(ChaChaOperation::msg_decrypt_init(mech, key)?))
+        Ok(Box::new(ChaChaOperation::msg_decrypt_init(
+            mech,
+            self.mechinfo,
+            key,
+        )?))
     }
 }

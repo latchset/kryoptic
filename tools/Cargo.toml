@@ -3,7 +3,6 @@ name = "kryoptic-tools"
 version.workspace = true
 edition.workspace = true
 description = "SoftHSM2 db token migration and other tools"
-homepage.workspace = true
 repository.workspace = true
 license.workspace = true
 

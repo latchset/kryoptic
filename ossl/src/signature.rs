@@ -1706,6 +1706,7 @@ impl OsslSignature {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(feature = "fips"))]
     use super::{
         available, legacy_sig_params, rsa_sig_params, sigalg_uses_legacy_api,
         SigAlg,

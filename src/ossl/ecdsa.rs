@@ -156,7 +156,7 @@ pub fn ecdsa_type_to_ossl_alg(mech: CK_MECHANISM_TYPE) -> Result<SigAlg> {
 #[derive(Debug)]
 pub struct EcdsaOperation {
     /// The specific ECDSA mechanism type (e.g., CKM_ECDSA_SHA256).
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// Expected output length of the signature in bytes (2 * field size).
     output_len: usize,
     /// Enum indicating the internal operation state.
@@ -179,6 +179,7 @@ impl EcdsaOperation {
         flag: CK_FLAGS,
         mech: &CK_MECHANISM,
         key: &Object,
+        mechinfo: &'static MechanismInfo,
         signature: Option<Vec<u8>>,
     ) -> Result<EcdsaOperation> {
         #[cfg(feature = "fips")]
@@ -210,7 +211,7 @@ impl EcdsaOperation {
         fips_approval.update();
 
         Ok(EcdsaOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             output_len: output_len,
             state: OpIntState::Initialized,
             requires_login: key.always_auth(),
@@ -224,18 +225,18 @@ impl EcdsaOperation {
     pub fn sign_new(
         mech: &CK_MECHANISM,
         key: &Object,
-        _: &CK_MECHANISM_INFO,
+        mechinfo: &'static MechanismInfo,
     ) -> Result<EcdsaOperation> {
-        Self::new_op(CKF_SIGN, mech, key, None)
+        Self::new_op(CKF_SIGN, mech, key, mechinfo, None)
     }
 
     /// Creates a new `EcdsaOperation` for verification.
     pub fn verify_new(
         mech: &CK_MECHANISM,
         key: &Object,
-        _: &CK_MECHANISM_INFO,
+        mechinfo: &'static MechanismInfo,
     ) -> Result<EcdsaOperation> {
-        Self::new_op(CKF_VERIFY, mech, key, None)
+        Self::new_op(CKF_VERIFY, mech, key, mechinfo, None)
     }
 
     /// Creates a new `EcdsaOperation` for verification with a pre-supplied
@@ -243,10 +244,10 @@ impl EcdsaOperation {
     pub fn verify_signature_new(
         mech: &CK_MECHANISM,
         key: &Object,
-        _: &CK_MECHANISM_INFO,
+        mechinfo: &'static MechanismInfo,
         signature: &[u8],
     ) -> Result<EcdsaOperation> {
-        Self::new_op(CKF_VERIFY, mech, key, Some(signature.to_vec()))
+        Self::new_op(CKF_VERIFY, mech, key, mechinfo, Some(signature.to_vec()))
     }
 
     /// Generates an EC key pair using OpenSSL.
@@ -292,8 +293,8 @@ impl EcdsaOperation {
 }
 
 impl MechOperation for EcdsaOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -319,7 +320,7 @@ impl Sign for EcdsaOperation {
         if self.state != OpIntState::Initialized {
             return Err(CKR_OPERATION_NOT_INITIALIZED)?;
         }
-        if self.mech == CKM_ECDSA {
+        if self.mechinfo.mech_type == CKM_ECDSA {
             self.state = OpIntState::Finalized;
             if signature.len() != self.output_len {
                 return Err(CKR_SIGNATURE_LEN_RANGE)?;
@@ -351,7 +352,7 @@ impl Sign for EcdsaOperation {
             OpIntState::Updated => (),
             OpIntState::Initialized => {
                 /* CKM_ECDSA is single-part only */
-                if self.mech == CKM_ECDSA {
+                if self.mechinfo.mech_type == CKM_ECDSA {
                     self.state = OpIntState::Finalized;
                     return Err(CKR_OPERATION_NOT_INITIALIZED)?;
                 }
@@ -380,7 +381,7 @@ impl Sign for EcdsaOperation {
             OpIntState::Updated => self.state = OpIntState::Finalized,
             OpIntState::Initialized => {
                 /* CKM_ECDSA is single-part only */
-                if self.mech == CKM_ECDSA {
+                if self.mechinfo.mech_type == CKM_ECDSA {
                     self.state = OpIntState::Finalized;
                     return Err(CKR_OPERATION_NOT_INITIALIZED)?;
                 }
@@ -426,7 +427,7 @@ impl EcdsaOperation {
         if self.state != OpIntState::Initialized {
             return Err(CKR_OPERATION_NOT_INITIALIZED)?;
         }
-        if self.mech == CKM_ECDSA {
+        if self.mechinfo.mech_type == CKM_ECDSA {
             self.state = OpIntState::Finalized;
             if let Some(s) = &signature {
                 if s.len() != self.output_len {
@@ -475,7 +476,7 @@ impl EcdsaOperation {
             OpIntState::Updated => (),
             OpIntState::Initialized => {
                 /* CKM_ECDSA is single-part only */
-                if self.mech == CKM_ECDSA {
+                if self.mechinfo.mech_type == CKM_ECDSA {
                     self.state = OpIntState::Finalized;
                     return Err(CKR_OPERATION_NOT_INITIALIZED)?;
                 }
@@ -505,7 +506,7 @@ impl EcdsaOperation {
             OpIntState::Updated => self.state = OpIntState::Finalized,
             OpIntState::Initialized => {
                 /* CKM_ECDSA is single-part only */
-                if self.mech == CKM_ECDSA {
+                if self.mechinfo.mech_type == CKM_ECDSA {
                     self.state = OpIntState::Finalized;
                     return Err(CKR_OPERATION_NOT_INITIALIZED)?;
                 }

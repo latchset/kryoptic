@@ -164,7 +164,7 @@ pub(crate) fn test_tlsprf(
 #[derive(Debug)]
 pub struct TLSKDFOperation {
     /// The specific PKCS#11 TLS KDF mechanism being used
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// Enum indicating the internal operation state.
     state: OpIntState,
     /// Client random bytes.
@@ -209,7 +209,10 @@ impl TLSKDFOperation {
     ///
     /// Errors out if FIPS self-tests result is an error when the "fips"
     /// feature is enabled.
-    pub fn new(mech: &CK_MECHANISM) -> Result<TLSKDFOperation> {
+    pub fn new(
+        mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
+    ) -> Result<TLSKDFOperation> {
         #[cfg(feature = "fips")]
         if (*TLS_PRF_SELFTEST).result != CKR_OK {
             return Err((*TLS_PRF_SELFTEST).result)?;
@@ -217,17 +220,17 @@ impl TLSKDFOperation {
 
         match mech.mechanism {
             CKM_TLS12_MASTER_KEY_DERIVE | CKM_TLS12_MASTER_KEY_DERIVE_DH => {
-                Self::new_tls12_mk_derive(mech)
+                Self::new_tls12_mk_derive(mech, mechinfo)
             }
             CKM_TLS12_KEY_AND_MAC_DERIVE | CKM_TLS12_KEY_SAFE_DERIVE => {
-                Self::new_tls12_keymac_derive(mech)
+                Self::new_tls12_keymac_derive(mech, mechinfo)
             }
             CKM_TLS12_KDF | CKM_TLS_KDF => {
-                Self::new_tls_generic_key_derive(mech)
+                Self::new_tls_generic_key_derive(mech, mechinfo)
             }
             CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE
             | CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH => {
-                Self::new_tls12_ems_derive(mech)
+                Self::new_tls12_ems_derive(mech, mechinfo)
             }
             _ => return Err(CKR_MECHANISM_INVALID)?,
         }
@@ -238,7 +241,10 @@ impl TLSKDFOperation {
     ///
     /// Parses `CK_TLS12_EXTENDED_MASTER_KEY_DERIVE_PARAMS`, validates inputs and sets up the
     /// operation context for deriving the extended master secret
-    fn new_tls12_ems_derive(mech: &CK_MECHANISM) -> Result<TLSKDFOperation> {
+    fn new_tls12_ems_derive(
+        mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
+    ) -> Result<TLSKDFOperation> {
         let params = mech
             .get_parameters::<CK_TLS12_EXTENDED_MASTER_KEY_DERIVE_PARAMS>()?;
 
@@ -268,7 +274,7 @@ impl TLSKDFOperation {
         };
 
         Ok(TLSKDFOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             client_random: SecVec::new(),
             server_random: SecVec::new(),
@@ -290,7 +296,10 @@ impl TLSKDFOperation {
     ///
     /// Parses `CK_TLS12_MASTER_KEY_DERIVE_PARAMS`, validates inputs, and sets
     /// up the operation context for deriving the master secret.
-    fn new_tls12_mk_derive(mech: &CK_MECHANISM) -> Result<TLSKDFOperation> {
+    fn new_tls12_mk_derive(
+        mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
+    ) -> Result<TLSKDFOperation> {
         let params =
             mech.get_parameters::<CK_TLS12_MASTER_KEY_DERIVE_PARAMS>()?;
 
@@ -331,7 +340,7 @@ impl TLSKDFOperation {
         };
 
         Ok(TLSKDFOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             client_random: clirand,
             server_random: srvrand,
@@ -356,7 +365,10 @@ impl TLSKDFOperation {
     /// validates inputs (randoms, export flag), checks the output structure
     /// pointer, and sets up the operation context for deriving MAC keys,
     /// write keys, and IVs.
-    fn new_tls12_keymac_derive(mech: &CK_MECHANISM) -> Result<TLSKDFOperation> {
+    fn new_tls12_keymac_derive(
+        mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
+    ) -> Result<TLSKDFOperation> {
         let params = mech.get_parameters::<CK_TLS12_KEY_MAT_PARAMS>()?;
 
         let maclen = params.ulMacSizeInBits / 8;
@@ -398,7 +410,7 @@ impl TLSKDFOperation {
         }
 
         Ok(TLSKDFOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             client_random: clirand,
             server_random: srvrand,
@@ -426,6 +438,7 @@ impl TLSKDFOperation {
     /// sets up the operation context for generic labeled PRF derivation.
     fn new_tls_generic_key_derive(
         mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
     ) -> Result<TLSKDFOperation> {
         let params = mech.get_parameters::<CK_TLS_KDF_PARAMS>()?;
         if params.ulLabelLength == 0 {
@@ -455,7 +468,7 @@ impl TLSKDFOperation {
         };
 
         Ok(TLSKDFOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             client_random: clirand,
             server_random: srvrand,
@@ -488,8 +501,9 @@ impl TLSKDFOperation {
         match key.get_attr(CKA_VALUE_LEN) {
             Some(a) => match a.to_ulong() {
                 Ok(l) => {
-                    if (self.mech == CKM_TLS12_MASTER_KEY_DERIVE
-                        || self.mech == CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE)
+                    if (self.mechinfo.mech_type == CKM_TLS12_MASTER_KEY_DERIVE
+                        || self.mechinfo.mech_type
+                            == CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE)
                         && l != TLS_MASTER_SECRET_SIZE
                     {
                         return Err(CKR_KEY_FUNCTION_NOT_PERMITTED)?;
@@ -624,11 +638,15 @@ impl TLSKDFOperation {
             objfactories.get_obj_factory_from_key_template(tmpl.as_slice())?;
         let mut dkey = factory.as_key_factory()?.key_derive(
             tmpl.as_slice(),
-            KeyOrigin::Derive(self.mech, key, DerivePolicy::Independent),
+            KeyOrigin::Derive(
+                self.mechinfo.mech_type,
+                key,
+                DerivePolicy::Independent,
+            ),
         )?;
 
         let mech = mechanisms.get(self.prf)?;
-        let seed = match self.mech {
+        let seed = match self.mechinfo.mech_type {
             CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE
             | CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH => {
                 self.tls_prf_seed_ems()
@@ -774,7 +792,11 @@ impl TLSKDFOperation {
                 .get_obj_factory_from_key_template(mac_tmpl.as_slice())?;
             let mut climac = factory.as_key_factory()?.key_derive(
                 mac_tmpl.as_slice(),
-                KeyOrigin::Derive(self.mech, key, DerivePolicy::Independent),
+                KeyOrigin::Derive(
+                    self.mechinfo.mech_type,
+                    key,
+                    DerivePolicy::Independent,
+                ),
             )?;
             factory
                 .as_secret_key_factory()?
@@ -784,7 +806,11 @@ impl TLSKDFOperation {
             keys.push(climac);
             let mut srvmac = factory.as_key_factory()?.key_derive(
                 mac_tmpl.as_slice(),
-                KeyOrigin::Derive(self.mech, key, DerivePolicy::Independent),
+                KeyOrigin::Derive(
+                    self.mechinfo.mech_type,
+                    key,
+                    DerivePolicy::Independent,
+                ),
             )?;
             factory
                 .as_secret_key_factory()?
@@ -799,7 +825,11 @@ impl TLSKDFOperation {
                 .get_obj_factory_from_key_template(key_tmpl.as_slice())?;
             let mut clikey = factory.as_key_factory()?.key_derive(
                 key_tmpl.as_slice(),
-                KeyOrigin::Derive(self.mech, key, DerivePolicy::Independent),
+                KeyOrigin::Derive(
+                    self.mechinfo.mech_type,
+                    key,
+                    DerivePolicy::Independent,
+                ),
             )?;
             factory
                 .as_secret_key_factory()?
@@ -809,7 +839,11 @@ impl TLSKDFOperation {
             keys.push(clikey);
             let mut srvkey = factory.as_key_factory()?.key_derive(
                 key_tmpl.as_slice(),
-                KeyOrigin::Derive(self.mech, key, DerivePolicy::Independent),
+                KeyOrigin::Derive(
+                    self.mechinfo.mech_type,
+                    key,
+                    DerivePolicy::Independent,
+                ),
             )?;
             factory
                 .as_secret_key_factory()?
@@ -863,7 +897,11 @@ impl TLSKDFOperation {
             objfactories.get_obj_factory_from_key_template(tmpl.as_slice())?;
         let mut dkey = factory.as_key_factory()?.key_derive(
             tmpl.as_slice(),
-            KeyOrigin::Derive(self.mech, key, DerivePolicy::Independent),
+            KeyOrigin::Derive(
+                self.mechinfo.mech_type,
+                key,
+                DerivePolicy::Independent,
+            ),
         )?;
         let dkmlen = match dkey.get_attr_as_ulong(CKA_VALUE_LEN) {
             Ok(n) => n as usize,
@@ -881,8 +919,8 @@ impl TLSKDFOperation {
 }
 
 impl MechOperation for TLSKDFOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -911,7 +949,7 @@ impl Derive for TLSKDFOperation {
         }
         self.state = OpIntState::Finalized;
 
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE
             | CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH => {
                 self.derive_master_key(key, template, mechanisms, objfactories)
@@ -943,7 +981,7 @@ static MAC_MECHANISMS: LazyLock<Mechanisms> = LazyLock::new(|| {
 /// calculating the MAC for TLS Finished messages).
 #[derive(Debug)]
 pub struct TLSMACOperation {
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     state: OpIntState,
     outputlen: usize,
     seed: Vec<u8>,
@@ -958,7 +996,11 @@ impl TLSMACOperation {
     /// Parses `CK_TLS_MAC_PARAMS`, validates the PRF mechanism and label
     /// choice (server/client finished), initializes the internal TLS PRF,
     /// and stores parameters.
-    pub fn new(mech: &CK_MECHANISM, key: &Object) -> Result<TLSMACOperation> {
+    pub fn new(
+        mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
+        key: &Object,
+    ) -> Result<TLSMACOperation> {
         #[cfg(feature = "fips")]
         if (*TLS_PRF_SELFTEST).result != CKR_OK {
             return Err((*TLS_PRF_SELFTEST).result)?;
@@ -983,7 +1025,7 @@ impl TLSMACOperation {
         let mac = (*MAC_MECHANISMS).get(prf)?;
 
         Ok(TLSMACOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             outputlen: maclen,
             seed: label.to_vec(),
@@ -1029,8 +1071,8 @@ impl TLSMACOperation {
 }
 
 impl MechOperation for TLSMACOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {

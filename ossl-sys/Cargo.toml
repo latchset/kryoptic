@@ -7,7 +7,6 @@ description = "Low-level OpenSSL version 3+ bindings"
 # even if these are mutually exclusive in ossl crate
 # https://github.com/rust-lang/cargo/issues/5969#issuecomment-2525190266
 links = "openssl4"
-homepage.workspace = true
 repository.workspace = true
 license.workspace = true
 

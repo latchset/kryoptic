@@ -30,7 +30,7 @@ use crate::fips::FipsApproval;
 #[derive(Debug)]
 pub struct HKDFOperation {
     /// The specific HKDF mechanism type (CKM_HKDF or CKM_HKDF_DATA).
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// Enum indicating the internal operation state.
     state: OpIntState,
     /// Selected HKDF mode
@@ -118,7 +118,13 @@ impl HKDFOperation {
     ///
     /// Parses the `CK_HKDF_PARAMS` from the mechanism, validates them,
     /// determines the PRF length, and stores the initial state.
-    pub fn new(mech: &CK_MECHANISM) -> Result<HKDFOperation> {
+    pub fn new(
+        mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
+    ) -> Result<HKDFOperation> {
+        if mech.mechanism != mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         let params = mech.get_parameters::<CK_HKDF_PARAMS>()?;
         if params.bExtract == CK_FALSE && params.bExpand == CK_FALSE {
             return Err(CKR_MECHANISM_PARAM_INVALID)?;
@@ -171,7 +177,7 @@ impl HKDFOperation {
         };
 
         Ok(HKDFOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             mode: if params.bExtract == CK_TRUE {
                 if params.bExpand == CK_TRUE {
@@ -203,8 +209,8 @@ impl HKDFOperation {
 }
 
 impl MechOperation for HKDFOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -268,7 +274,7 @@ impl Derive for HKDFOperation {
             common_derive_data_object(template, objfactories, self.prflen)
         } else {
             common_derive_key_object(
-                self.mech,
+                self.mechinfo.mech_type,
                 key,
                 template,
                 objfactories,

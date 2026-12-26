@@ -21,51 +21,61 @@ use crate::native::sp800_108::*;
 #[cfg(feature = "fips")]
 use crate::ossl::kbkdf::*;
 
+//Static declaration for SP800 KDF MechanismInfo structs
+macro_rules! sp800kdf_mech_info {
+    ($name:ident, $mech_type:expr) => {
+        static $name: MechanismInfo = MechanismInfo {
+            mech_type: $mech_type,
+            info: CK_MECHANISM_INFO {
+                ulMinKeySize: 0,
+                ulMaxKeySize: 0,
+                flags: CKF_DERIVE,
+            },
+            key_sizes_kind: KeySizeKind::Unused,
+            key_type: None,
+        };
+    };
+}
+
+sp800kdf_mech_info!(SP800_108_COUNTER_KDF_MECHINFO, CKM_SP800_108_COUNTER_KDF);
+sp800kdf_mech_info!(
+    SP800_108_FEEDBACK_KDF_MECHINFO,
+    CKM_SP800_108_FEEDBACK_KDF
+);
+
 /// Object that holds Mechanisms for Sp800KDF
 static SP800_KDF_MECHS: LazyLock<[Box<dyn Mechanism>; 2]> =
     LazyLock::new(|| {
         [
             Box::new(Sp800KDFMechanism {
-                minfo: MechanismInfo::new(
-                    CKM_SP800_108_COUNTER_KDF,
-                    0,
-                    0,
-                    CKF_DERIVE,
-                    KeySizeKind::Unused,
-                    None,
-                ),
+                mechinfo: &SP800_108_COUNTER_KDF_MECHINFO,
             }),
             Box::new(Sp800KDFMechanism {
-                minfo: MechanismInfo::new(
-                    CKM_SP800_108_FEEDBACK_KDF,
-                    0,
-                    0,
-                    CKF_DERIVE,
-                    KeySizeKind::Unused,
-                    None,
-                ),
+                mechinfo: &SP800_108_FEEDBACK_KDF_MECHINFO,
             }),
         ]
     });
 
 pub fn register(mechs: &mut Mechanisms, _: &mut ObjectFactories) {
     for mbox in &(*SP800_KDF_MECHS) {
-        let mtype = (*mbox).mechinfo().mech_type();
-        mechs.add_mechanism(mtype, mbox);
+        mechs.add_mechanism((*mbox).mechinfo().mech_type, mbox);
     }
 }
 
 #[derive(Debug)]
 struct Sp800KDFMechanism {
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl Mechanism for Sp800KDFMechanism {
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        &self.mechinfo
     }
 
     fn derive_operation(&self, mech: &CK_MECHANISM) -> Result<Box<dyn Derive>> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_DERIVE != CKF_DERIVE {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -74,12 +84,12 @@ impl Mechanism for Sp800KDFMechanism {
             CKM_SP800_108_COUNTER_KDF => {
                 let kdf_params =
                     mech.get_parameters::<CK_SP800_108_KDF_PARAMS>()?;
-                Sp800Operation::counter_kdf_new(kdf_params)?
+                Sp800Operation::counter_kdf_new(self.mechinfo, kdf_params)?
             }
             CKM_SP800_108_FEEDBACK_KDF => {
                 let kdf_params =
                     mech.get_parameters::<CK_SP800_108_FEEDBACK_KDF_PARAMS>()?;
-                Sp800Operation::feedback_kdf_new(kdf_params)?
+                Sp800Operation::feedback_kdf_new(self.mechinfo, kdf_params)?
             }
             CKM_SP800_108_DOUBLE_PIPELINE_KDF => {
                 return Err(CKR_MECHANISM_INVALID)?;

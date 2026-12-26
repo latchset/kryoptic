@@ -357,7 +357,7 @@ macro_rules! impl_mop_state {
                         let dsize = o.state_save(data.as_mut_slice())?;
                         data.resize(dsize, 0);
                         Ok(SaveStateData {
-                            mech: o.mechanism()?,
+                            mech: o.mechinfo()?.mech_type,
                             data: data,
                         })
                     }

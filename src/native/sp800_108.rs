@@ -45,7 +45,7 @@ macro_rules! maxsize32 {
 #[derive(Debug)]
 pub struct Sp800Operation {
     /// The specific SP800 mechanism
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// Enum indicating the internal operation state.
     state: OpIntState,
     /// The digest function to be used
@@ -65,6 +65,7 @@ unsafe impl Sync for Sp800Operation {}
 impl Sp800Operation {
     /// Instantiates the Counter Mode KDF
     pub fn counter_kdf_new(
+        mechinfo: &'static MechanismInfo,
         params: CK_SP800_108_KDF_PARAMS,
     ) -> Result<Sp800Operation> {
         let data_params = struct_to_slice(
@@ -79,7 +80,7 @@ impl Sp800Operation {
             dkey.validate()?;
         }
         Ok(Sp800Operation {
-            mech: CKM_SP800_108_COUNTER_KDF,
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             prf: params.prfType,
             params: Sp800Params::parse_data_params(&data_params)?,
@@ -92,6 +93,7 @@ impl Sp800Operation {
 
     /// Instantiates the Feedback Mode KDF
     pub fn feedback_kdf_new(
+        mechinfo: &'static MechanismInfo,
         params: CK_SP800_108_FEEDBACK_KDF_PARAMS,
     ) -> Result<Sp800Operation> {
         let data_params = struct_to_slice(
@@ -113,7 +115,7 @@ impl Sp800Operation {
             return Err(CKR_MECHANISM_PARAM_INVALID)?;
         };
         Ok(Sp800Operation {
-            mech: CKM_SP800_108_FEEDBACK_KDF,
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             prf: params.prfType,
             params: Sp800Params::parse_data_params(&data_params)?,
@@ -381,8 +383,8 @@ impl Sp800Operation {
 }
 
 impl MechOperation for Sp800Operation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -423,7 +425,11 @@ impl Derive for Sp800Operation {
         let segment = op.mac_len()?;
 
         let obj = objfactories.derive_key_from_template(
-            KeyOrigin::Derive(self.mech, key, DerivePolicy::Independent),
+            KeyOrigin::Derive(
+                self.mechinfo.mech_type,
+                key,
+                DerivePolicy::Independent,
+            ),
             template,
         )?;
         let keysize = match obj.get_attr_as_ulong(CKA_VALUE_LEN) {
@@ -449,7 +455,11 @@ impl Derive for Sp800Operation {
                     .map_err(|_| CKR_MECHANISM_PARAM_INVALID)?,
             )?;
             let obj = match objfactories.derive_key_from_template(
-                KeyOrigin::Derive(self.mech, key, DerivePolicy::Independent),
+                KeyOrigin::Derive(
+                    self.mechinfo.mech_type,
+                    key,
+                    DerivePolicy::Independent,
+                ),
                 &tmpl,
             ) {
                 Ok(o) => o,
@@ -490,7 +500,7 @@ impl Derive for Sp800Operation {
             if ctr != 0 {
                 op = mech.mac_new(&mechanism, key, CKF_DERIVE)?;
             }
-            match self.mech {
+            match self.mechinfo.mech_type {
                 CKM_SP800_108_COUNTER_KDF => {
                     Self::counter_updates(
                         &self.params,

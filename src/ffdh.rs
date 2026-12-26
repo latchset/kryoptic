@@ -23,28 +23,36 @@ pub const MIN_DH_SIZE_BITS: usize = 2048;
 /// Maximum FFDH key size
 pub const MAX_DH_SIZE_BITS: usize = 8192;
 
+pub(crate) static FFDH_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_DH_PKCS_DERIVE,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: MIN_DH_SIZE_BITS as CK_ULONG,
+        ulMaxKeySize: MAX_DH_SIZE_BITS as CK_ULONG,
+        flags: CKF_DERIVE,
+    },
+    key_sizes_kind: KeySizeKind::Bits,
+    key_type: Some(CKK_DH),
+};
+
+pub(crate) static FFDH_KEY_PAIR_GEN_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_DH_PKCS_KEY_PAIR_GEN,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: MIN_DH_SIZE_BITS as CK_ULONG,
+        ulMaxKeySize: MAX_DH_SIZE_BITS as CK_ULONG,
+        flags: CKF_GENERATE_KEY_PAIR,
+    },
+    key_sizes_kind: KeySizeKind::Bits,
+    key_type: Some(CKK_DH),
+};
+
 /// Object that holds Mechanisms for FFDH
 static FFDH_MECHS: LazyLock<[Box<dyn Mechanism>; 2]> = LazyLock::new(|| {
     [
         Box::new(FFDHMechanism {
-            minfo: MechanismInfo::new(
-                CKM_DH_PKCS_DERIVE,
-                MIN_DH_SIZE_BITS,
-                MAX_DH_SIZE_BITS,
-                CKF_DERIVE,
-                KeySizeKind::Bits,
-                Some(CKK_DH),
-            ),
+            mechinfo: &FFDH_MECHINFO,
         }),
         Box::new(FFDHMechanism {
-            minfo: MechanismInfo::new(
-                CKM_DH_PKCS_KEY_PAIR_GEN,
-                MIN_DH_SIZE_BITS,
-                MAX_DH_SIZE_BITS,
-                CKF_GENERATE_KEY_PAIR,
-                KeySizeKind::Bits,
-                Some(CKK_DH),
-            ),
+            mechinfo: &FFDH_KEY_PAIR_GEN_MECHINFO,
         }),
     ]
 });
@@ -60,8 +68,7 @@ static PRIVATE_KEY_FACTORY: LazyLock<Box<dyn ObjectFactory>> =
 /// Public entry to register the FFDH Mechanisms
 pub fn register(mechs: &mut Mechanisms, ot: &mut ObjectFactories) {
     for mbox in &(*FFDH_MECHS) {
-        let mtype = (*mbox).mechinfo().mech_type();
-        mechs.add_mechanism(mtype, mbox);
+        mechs.add_mechanism((*mbox).mechinfo().mech_type, mbox);
     }
     ot.add_factory(
         ObjectType::new(CKO_PUBLIC_KEY, CKK_DH),
@@ -246,17 +253,20 @@ impl PrivKeyFactory for FFDHPrivFactory {}
 /// Object that represents an FFDH Mechanism
 #[derive(Debug)]
 pub struct FFDHMechanism {
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl Mechanism for FFDHMechanism {
     /// Returns a reference to the mechanism info
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        self.mechinfo
     }
 
     /// Initializes an FFDH derive operation
     fn derive_operation(&self, mech: &CK_MECHANISM) -> Result<Box<dyn Derive>> {
+        if mech.mechanism != self.mechinfo.mech_type {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_DERIVE != CKF_DERIVE {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -266,7 +276,7 @@ impl Mechanism for FFDHMechanism {
                     mech.pParameter as *const u8,
                     mech.ulParameterLen as usize,
                 );
-                FFDHOperation::derive_new(mech.mechanism, peerpub)?
+                FFDHOperation::derive_new(self.mechinfo, peerpub)?
             }
             _ => return Err(CKR_MECHANISM_INVALID)?,
         };
