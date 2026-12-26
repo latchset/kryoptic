@@ -352,3 +352,85 @@ fn test_null_data_length_probe() {
 
     testtokn.finalize();
 }
+
+#[test]
+#[parallel]
+#[cfg(all(feature = "aes", feature = "hash"))]
+fn test_session_cancel() {
+    let mut testtokn = TestToken::initialized("test_session_cancel", None);
+    let session = testtokn.get_session(false);
+    testtokn.login();
+
+    let key = ret_or_panic!(generate_key(
+        session,
+        CKM_AES_KEY_GEN,
+        std::ptr::null_mut(),
+        0,
+        &[(CKA_VALUE_LEN, 16)],
+        &[],
+        &[
+            (CKA_TOKEN, false),
+            (CKA_ENCRYPT, true),
+            (CKA_DECRYPT, true),
+            (CKA_SIGN, true),
+            (CKA_VERIFY, true),
+        ],
+    ));
+
+    let mech = |mechanism| CK_MECHANISM {
+        mechanism,
+        pParameter: std::ptr::null_mut(),
+        ulParameterLen: 0,
+    };
+    let signature = [0u8; 16];
+
+    /* name, flag that cancels the operation, function that starts it */
+    let ops: [(&str, CK_FLAGS, &dyn Fn() -> CK_RV); 9] = [
+        ("message encrypt", CKF_MESSAGE_ENCRYPT, &|| {
+            fn_message_encrypt_init(session, &mut mech(CKM_AES_GCM), key)
+        }),
+        ("message decrypt", CKF_MESSAGE_DECRYPT, &|| {
+            fn_message_decrypt_init(session, &mut mech(CKM_AES_GCM), key)
+        }),
+        ("find objects", CKF_FIND_OBJECTS, &|| {
+            fn_find_objects_init(session, std::ptr::null_mut(), 0)
+        }),
+        ("encrypt", CKF_ENCRYPT, &|| {
+            fn_encrypt_init(session, &mut mech(CKM_AES_ECB), key)
+        }),
+        ("decrypt", CKF_DECRYPT, &|| {
+            fn_decrypt_init(session, &mut mech(CKM_AES_ECB), key)
+        }),
+        ("digest", CKF_DIGEST, &|| {
+            fn_digest_init(session, &mut mech(CKM_SHA256))
+        }),
+        ("sign", CKF_SIGN, &|| {
+            fn_sign_init(session, &mut mech(CKM_AES_CMAC), key)
+        }),
+        ("verify", CKF_VERIFY, &|| {
+            fn_verify_init(session, &mut mech(CKM_AES_CMAC), key)
+        }),
+        ("verify signature", CKF_VERIFY, &|| {
+            fn_verify_signature_init(
+                session,
+                &mut mech(CKM_AES_CMAC),
+                key,
+                byte_ptr!(signature.as_slice()),
+                signature.len() as CK_ULONG,
+            )
+        }),
+    ];
+
+    for (name, flag, init) in ops {
+        assert_eq!(init(), CKR_OK, "start {name}");
+        assert_eq!(init(), CKR_OPERATION_ACTIVE, "{name} not active");
+        let ret = fn_session_cancel(session, flag);
+        assert_eq!(ret, CKR_OK, "cancel {name}");
+        /* can only start again if it was really canceled */
+        assert_eq!(init(), CKR_OK, "{name} still active");
+        let ret = fn_session_cancel(session, flag);
+        assert_eq!(ret, CKR_OK, "cancel {name}");
+    }
+
+    testtokn.finalize();
+}
