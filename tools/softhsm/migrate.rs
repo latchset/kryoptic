@@ -854,25 +854,20 @@ fn import_obj(
     Ok(())
 }
 
-fn import_key(
+/* SoftHSM encrypts all byte array attributes of objects that have
+ * CKA_PRIVATE set to true, regardless of the object class */
+fn is_private(attrs: &Vec<Attribute>) -> bool {
+    attrs
+        .iter()
+        .find(|a| a.attr.type_ == CKA_PRIVATE)
+        .map_or(false, |a| a.value.first().map_or(false, |v| *v != 0))
+}
+
+fn decrypt_attrs(
     pkcs11: &mut FuncList,
-    class: CK_OBJECT_CLASS,
     attrs: &mut Vec<Attribute>,
     ekey: &Vec<u8>,
 ) -> Result<(), String> {
-    let key_type = find_ulong(attrs, CKA_KEY_TYPE);
-    if key_type == CK_UNAVAILABLE_INFORMATION {
-        return Err("Key type not found".to_string());
-    }
-    match key_type {
-        CKK_RSA | CKK_EC | CKK_GENERIC_SECRET | CKK_AES | CKK_SHA_1_HMAC
-        | CKK_SHA256_HMAC | CKK_SHA384_HMAC | CKK_SHA512_HMAC
-        | CKK_SHA224_HMAC | CKK_SHA3_224_HMAC | CKK_SHA3_256_HMAC
-        | CKK_SHA3_384_HMAC | CKK_SHA3_512_HMAC | CKK_EC_EDWARDS
-        | CKK_EC_MONTGOMERY | CKK_HKDF => (),
-        _ => return Err(format!("Unsupported key type {:x}", key_type)),
-    }
-
     for a in &mut *attrs {
         /* Skip values that are not byte buffers but can be larger than 16 bytes */
         match a.attr.type_ {
@@ -894,6 +889,29 @@ fn import_key(
             }
         }
     }
+    Ok(())
+}
+
+fn import_key(
+    pkcs11: &mut FuncList,
+    class: CK_OBJECT_CLASS,
+    attrs: &mut Vec<Attribute>,
+    ekey: &Vec<u8>,
+) -> Result<(), String> {
+    let key_type = find_ulong(attrs, CKA_KEY_TYPE);
+    if key_type == CK_UNAVAILABLE_INFORMATION {
+        return Err("Key type not found".to_string());
+    }
+    match key_type {
+        CKK_RSA | CKK_EC | CKK_GENERIC_SECRET | CKK_AES | CKK_SHA_1_HMAC
+        | CKK_SHA256_HMAC | CKK_SHA384_HMAC | CKK_SHA512_HMAC
+        | CKK_SHA224_HMAC | CKK_SHA3_224_HMAC | CKK_SHA3_256_HMAC
+        | CKK_SHA3_384_HMAC | CKK_SHA3_512_HMAC | CKK_EC_EDWARDS
+        | CKK_EC_MONTGOMERY | CKK_HKDF => (),
+        _ => return Err(format!("Unsupported key type {:x}", key_type)),
+    }
+
+    decrypt_attrs(pkcs11, attrs, ekey)?;
     import_obj(pkcs11, class, attrs)
 }
 
@@ -970,7 +988,12 @@ fn migrate(pkcs11: &mut FuncList, token: &PathBuf, pin: &Vec<u8>) -> u8 {
                 }
             }
             CKO_CERTIFICATE | CKO_PUBLIC_KEY => {
-                match import_obj(pkcs11, class, &attrs) {
+                let result = if is_private(&attrs) {
+                    decrypt_attrs(pkcs11, &mut attrs, &encryptionkey)
+                } else {
+                    Ok(())
+                };
+                match result.and_then(|_| import_obj(pkcs11, class, &attrs)) {
                     Ok(()) => println!("Object imported"),
                     Err(s) => {
                         eprintln!("Failed to import object {}:", s);
