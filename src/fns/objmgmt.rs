@@ -189,8 +189,16 @@ fn destroy_object(
     let mut token = rstate.get_token_from_slot_mut(slot_id)?;
     /* TODO: return CKR_ACTION_PROHIBITED instead of CKR_USER_NOT_LOGGED_IN ? */
     let obj = token.get_object_by_handle(o_handle)?;
-    if obj.is_token() && !session.is_writable() {
-        return Err(CKR_ACTION_PROHIBITED)?;
+    if obj.is_token() {
+        if !session.is_writable() {
+            return Err(CKR_ACTION_PROHIBITED)?;
+        }
+        /* The specification allows to destroy public objects without login,
+         * but we do not allow any changes of the token without it. The
+         * CKR_USER_NOT_LOGGED_IN is not a valid return value here. */
+        if !token.is_logged_in(KRY_UNSPEC) {
+            return Err(CKR_ACTION_PROHIBITED)?;
+        }
     }
     token.destroy_object(o_handle)
 }
