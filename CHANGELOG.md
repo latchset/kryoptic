@@ -8,6 +8,9 @@ Unreleased changes
 
 ### What Changed
 
+* HKDF now validates `prfHashMechanism` as a hash mechanism: applications passing an HMAC mechanism (e.g. `CKM_SHA256_HMAC`), which previously worked, will now fail with `CKR_MECHANISM_PARAM_INVALID` and must pass the base hash mechanism (e.g. `CKM_SHA256`) instead
+  - [Reject invalid HKDF and AES encrypt-data derivation parameters](https://github.com/latchset/kryoptic/pull/663)
+
 ## [1.5.5]
 
 ### What Changed
