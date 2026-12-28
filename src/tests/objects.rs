@@ -784,6 +784,49 @@ fn test_modify_nss_trust_object() {
 
 #[test]
 #[parallel]
+fn test_destroy_token_object_needs_login() {
+    let mut testtokn =
+        TestToken::initialized("test_destroy_token_object_needs_login", None);
+    let session = testtokn.get_session(true);
+
+    let byte_values = [
+        (CKA_LABEL, "destroy".as_bytes()),
+        (CKA_SUBJECT, "subject".as_bytes()),
+        (CKA_VALUE, "value".as_bytes()),
+    ];
+
+    /* a session object can be destroyed without login */
+    let sess_obj = ret_or_panic!(import_object(
+        session,
+        CKO_CERTIFICATE,
+        &[(CKA_CERTIFICATE_TYPE, CKC_X_509)],
+        &byte_values,
+        &[(CKA_TOKEN, false)],
+    ));
+    assert_eq!(fn_destroy_object(session, sess_obj), CKR_OK);
+
+    /* a public token object is visible without login, but only a logged in
+     * user can destroy it */
+    testtokn.login();
+    let token_obj = ret_or_panic!(import_object(
+        session,
+        CKO_CERTIFICATE,
+        &[(CKA_CERTIFICATE_TYPE, CKC_X_509)],
+        &byte_values,
+        &[(CKA_TOKEN, true), (CKA_PRIVATE, false)],
+    ));
+    testtokn.logout();
+
+    assert_eq!(fn_destroy_object(session, token_obj), CKR_ACTION_PROHIBITED);
+
+    testtokn.login();
+    assert_eq!(fn_destroy_object(session, token_obj), CKR_OK);
+
+    testtokn.finalize();
+}
+
+#[test]
+#[parallel]
 fn test_object_dedup() {
     let dedup_options = [
         (format!("test_object_dedup_none"), None),
