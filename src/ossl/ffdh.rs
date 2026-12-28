@@ -82,7 +82,7 @@ pub fn ffdh_object_to_pkey(
 #[derive(Debug)]
 pub struct FFDHOperation {
     /// The specific FFDH mechanism type (e.g., CKM_DH_PKCS_DERIVE).
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// Peer's public key point data.
     public: Vec<u8>,
     /// Enum indicating the internal operation state.
@@ -92,7 +92,7 @@ pub struct FFDHOperation {
 impl FFDHOperation {
     /// Creates a new `FFDHOperation` instance.
     pub fn derive_new<'a>(
-        mechanism: CK_MECHANISM_TYPE,
+        mechinfo: &'static MechanismInfo,
         peerpub: Vec<u8>,
     ) -> Result<FFDHOperation> {
         if peerpub.is_empty() {
@@ -100,9 +100,9 @@ impl FFDHOperation {
         }
 
         Ok(FFDHOperation {
-            state: OpIntState::Initialized,
-            mech: mechanism,
+            mechinfo: mechinfo,
             public: peerpub,
+            state: OpIntState::Initialized,
         })
     }
 
@@ -146,8 +146,8 @@ impl FFDHOperation {
 }
 
 impl MechOperation for FFDHOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -231,7 +231,7 @@ impl Derive for FFDHOperation {
         }
 
         let (mut obj, _) = common_derive_key_object(
-            self.mech,
+            self.mechinfo.mech_type,
             key,
             template,
             objectfactories,

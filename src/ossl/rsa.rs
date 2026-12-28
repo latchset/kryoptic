@@ -226,7 +226,7 @@ fn parse_enc_params(
 #[derive(Debug)]
 pub struct RsaPKCSOperation {
     /// The specific RSA mechanism being used (e.g., `CKM_SHA256_RSA_PKCS`).
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// Maximum input data length for this operation/padding mode.
     max_input: usize,
     /// Expected output length (typically key size in bytes).
@@ -299,7 +299,7 @@ impl RsaPKCSOperation {
     fn encdec_new(
         mech: &CK_MECHANISM,
         key: &Object,
-        info: &CK_MECHANISM_INFO,
+        mechinfo: &'static MechanismInfo,
         flag: CK_FLAGS,
     ) -> Result<RsaPKCSOperation> {
         #[cfg(feature = "fips")]
@@ -317,14 +317,14 @@ impl RsaPKCSOperation {
             &mut pkey,
             Some(&rsa_enc_params(alg, params.as_ref())?),
         )?;
-        let keysize = Self::get_key_size(key, info)?;
+        let keysize = Self::get_key_size(key, &mechinfo.info)?;
         let maxinput = Self::max_message_len(keysize, mech)?;
 
         #[cfg(feature = "fips")]
         fips_approval.update();
 
         Ok(RsaPKCSOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             max_input: maxinput,
             output_len: keysize,
             state: OpIntState::Initialized,
@@ -340,18 +340,18 @@ impl RsaPKCSOperation {
     pub fn encrypt_new(
         mech: &CK_MECHANISM,
         key: &Object,
-        info: &CK_MECHANISM_INFO,
+        mechinfo: &'static MechanismInfo,
     ) -> Result<RsaPKCSOperation> {
-        Self::encdec_new(mech, key, info, CKF_ENCRYPT)
+        Self::encdec_new(mech, key, mechinfo, CKF_ENCRYPT)
     }
 
     /// Creates a new `RsaPKCSOperation` for decryption.
     pub fn decrypt_new(
         mech: &CK_MECHANISM,
         key: &Object,
-        info: &CK_MECHANISM_INFO,
+        mechinfo: &'static MechanismInfo,
     ) -> Result<RsaPKCSOperation> {
-        Self::encdec_new(mech, key, info, CKF_DECRYPT)
+        Self::encdec_new(mech, key, mechinfo, CKF_DECRYPT)
     }
 
     /// Internal constructor for signing/verification operations.
@@ -360,7 +360,7 @@ impl RsaPKCSOperation {
     fn sigver_new(
         mech: &CK_MECHANISM,
         key: &Object,
-        info: &CK_MECHANISM_INFO,
+        mechinfo: &'static MechanismInfo,
         flag: CK_FLAGS,
         signature: Option<&[u8]>,
     ) -> Result<RsaPKCSOperation> {
@@ -382,7 +382,7 @@ impl RsaPKCSOperation {
             rsa_sig_params(alg, &params)?.as_ref(),
         )?;
 
-        let keysize = Self::get_key_size(key, info)?;
+        let keysize = Self::get_key_size(key, &mechinfo.info)?;
         let maxinput = Self::max_message_len(keysize, mech)?;
         if let Some(sig) = &signature {
             if sig.len() != keysize {
@@ -395,7 +395,7 @@ impl RsaPKCSOperation {
         fips_approval.update();
 
         Ok(RsaPKCSOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             max_input: maxinput,
             output_len: keysize,
             state: OpIntState::Initialized,
@@ -411,18 +411,18 @@ impl RsaPKCSOperation {
     pub fn sign_new(
         mech: &CK_MECHANISM,
         key: &Object,
-        info: &CK_MECHANISM_INFO,
+        mechinfo: &'static MechanismInfo,
     ) -> Result<RsaPKCSOperation> {
-        Self::sigver_new(mech, key, info, CKF_SIGN, None)
+        Self::sigver_new(mech, key, mechinfo, CKF_SIGN, None)
     }
 
     /// Creates a new `RsaPKCSOperation` for verification.
     pub fn verify_new(
         mech: &CK_MECHANISM,
         key: &Object,
-        info: &CK_MECHANISM_INFO,
+        mechinfo: &'static MechanismInfo,
     ) -> Result<RsaPKCSOperation> {
-        Self::sigver_new(mech, key, info, CKF_VERIFY, None)
+        Self::sigver_new(mech, key, mechinfo, CKF_VERIFY, None)
     }
 
     /// Creates a new `RsaPKCSOperation` for verification with a pre-supplied
@@ -430,10 +430,10 @@ impl RsaPKCSOperation {
     pub fn verify_signature_new(
         mech: &CK_MECHANISM,
         key: &Object,
-        info: &CK_MECHANISM_INFO,
+        mechinfo: &'static MechanismInfo,
         signature: &[u8],
     ) -> Result<RsaPKCSOperation> {
-        Self::sigver_new(mech, key, info, CKF_VERIFY, Some(signature))
+        Self::sigver_new(mech, key, mechinfo, CKF_VERIFY, Some(signature))
     }
 
     /// Generates an RSA key pair using OpenSSL.
@@ -535,9 +535,9 @@ impl RsaPKCSOperation {
         wrapping_key: &Object,
         keydata: SecVec,
         output: &mut [u8],
-        info: &CK_MECHANISM_INFO,
+        mechinfo: &'static MechanismInfo,
     ) -> Result<usize> {
-        let mut op = Self::encrypt_new(mech, wrapping_key, info)?;
+        let mut op = Self::encrypt_new(mech, wrapping_key, mechinfo)?;
         let needed_len = op.encryption_len(keydata.len(), true)?;
         if output.len() == 0 {
             return Ok(needed_len);
@@ -558,9 +558,9 @@ impl RsaPKCSOperation {
         mech: &CK_MECHANISM,
         wrapping_key: &Object,
         data: &[u8],
-        info: &CK_MECHANISM_INFO,
+        mechinfo: &'static MechanismInfo,
     ) -> Result<SecVec> {
-        let mut op = Self::decrypt_new(mech, wrapping_key, info)?;
+        let mut op = Self::decrypt_new(mech, wrapping_key, mechinfo)?;
         let outlen = op.decrypt(data, &mut [])?;
         let mut result = SecVec::sized(outlen);
         let outlen = op.decrypt(data, &mut result)?;
@@ -570,8 +570,8 @@ impl RsaPKCSOperation {
 }
 
 impl MechOperation for RsaPKCSOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -641,7 +641,7 @@ impl Encryption for RsaPKCSOperation {
     }
 
     fn encryption_len(&mut self, _: usize, _: bool) -> Result<usize> {
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_RSA_X_509 | CKM_RSA_PKCS | CKM_RSA_PKCS_OAEP => {
                 Ok(self.output_len)
             }
@@ -716,7 +716,7 @@ impl Decryption for RsaPKCSOperation {
     }
 
     fn decryption_len(&mut self, _: usize, _: bool) -> Result<usize> {
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_RSA_X_509 | CKM_RSA_PKCS | CKM_RSA_PKCS_OAEP => {
                 Ok(self.output_len)
             }
@@ -730,13 +730,13 @@ impl Sign for RsaPKCSOperation {
         if self.state != OpIntState::Initialized {
             return Err(CKR_OPERATION_NOT_INITIALIZED)?;
         }
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_RSA_X_509 | CKM_RSA_PKCS | CKM_RSA_PKCS_PSS => {
                 #[cfg(feature = "fips")]
                 self.fips_approval.clear();
 
                 self.state = OpIntState::Finalized;
-                if match self.mech {
+                if match self.mechinfo.mech_type {
                     CKM_RSA_X_509 | CKM_RSA_PKCS => data.len() > self.max_input,
                     CKM_RSA_PKCS_PSS => data.len() != self.max_input,
                     _ => return Err(CKR_GENERAL_ERROR)?,
@@ -775,7 +775,7 @@ impl Sign for RsaPKCSOperation {
             }
             OpIntState::Updated => (),
             OpIntState::Initialized => {
-                match self.mech {
+                match self.mechinfo.mech_type {
                     CKM_RSA_X_509 | CKM_RSA_PKCS | CKM_RSA_PKCS_PSS => {
                         self.state = OpIntState::Finalized;
                         return Err(CKR_OPERATION_NOT_INITIALIZED)?;
@@ -809,7 +809,7 @@ impl Sign for RsaPKCSOperation {
             OpIntState::Updated => self.state = OpIntState::Finalized,
             OpIntState::Initialized => {
                 self.state = OpIntState::Finalized;
-                match self.mech {
+                match self.mechinfo.mech_type {
                     CKM_RSA_X_509 | CKM_RSA_PKCS | CKM_RSA_PKCS_PSS => {
                         return Err(CKR_OPERATION_NOT_INITIALIZED)?;
                     }
@@ -852,7 +852,7 @@ impl RsaPKCSOperation {
             return Err(CKR_OPERATION_NOT_INITIALIZED)?;
         }
 
-        match self.mech {
+        match self.mechinfo.mech_type {
             CKM_RSA_X_509 | CKM_RSA_PKCS | CKM_RSA_PKCS_PSS => {
                 #[cfg(feature = "fips")]
                 self.fips_approval.clear();
@@ -892,7 +892,7 @@ impl RsaPKCSOperation {
             }
             OpIntState::Updated => (),
             OpIntState::Initialized => {
-                match self.mech {
+                match self.mechinfo.mech_type {
                     CKM_RSA_X_509 | CKM_RSA_PKCS | CKM_RSA_PKCS_PSS => {
                         self.state = OpIntState::Finalized;
                         return Err(CKR_OPERATION_NOT_INITIALIZED)?;
@@ -927,7 +927,7 @@ impl RsaPKCSOperation {
             OpIntState::Updated => self.state = OpIntState::Finalized,
             OpIntState::Initialized => {
                 self.state = OpIntState::Finalized;
-                match self.mech {
+                match self.mechinfo.mech_type {
                     CKM_RSA_X_509 | CKM_RSA_PKCS | CKM_RSA_PKCS_PSS => {
                         return Err(CKR_OPERATION_NOT_INITIALIZED)?;
                     }

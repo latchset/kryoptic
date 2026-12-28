@@ -3,16 +3,11 @@ name = "ossl"
 version.workspace = true
 edition.workspace = true
 description = "OpenSSL version 3+ bindings to modern EVP APIs"
-homepage.workspace = true
 repository.workspace = true
 license.workspace = true
 
 [lib]
 test = true
-
-[build-dependencies]
-bindgen = "0.72"
-pkg-config = "0.3"
 
 [dependencies]
 cfg-if = "1.0.0"

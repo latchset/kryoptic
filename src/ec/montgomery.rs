@@ -18,17 +18,21 @@ use crate::object::*;
 use crate::ossl::common::extract_public_key;
 use crate::ossl::montgomery::ECMontgomeryOperation;
 
+static EC_MONTGOMERY_KEY_PAIR_GEN_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: MIN_EC_MONTGOMERY_SIZE_BITS as CK_ULONG,
+        ulMaxKeySize: MAX_EC_MONTGOMERY_SIZE_BITS as CK_ULONG,
+        flags: CKF_GENERATE_KEY_PAIR | COMMON_CKF_EC_FLAGS,
+    },
+    key_sizes_kind: KeySizeKind::Bits,
+    key_type: Some(CKK_EC_MONTGOMERY),
+};
+
 /// Object that holds Mechanisms for Montgomery Ecc
 static MONTGOMERY_MECHS: LazyLock<Box<dyn Mechanism>> = LazyLock::new(|| {
     Box::new(ECMontgomeryMechanism {
-        minfo: MechanismInfo::new(
-            CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
-            MIN_EC_MONTGOMERY_SIZE_BITS,
-            MAX_EC_MONTGOMERY_SIZE_BITS,
-            CKF_GENERATE_KEY_PAIR | COMMON_CKF_EC_FLAGS,
-            KeySizeKind::Bits,
-            Some(CKK_EC_MONTGOMERY),
-        ),
+        mechinfo: &EC_MONTGOMERY_KEY_PAIR_GEN_MECHINFO,
     })
 });
 
@@ -315,12 +319,12 @@ impl PrivKeyFactory for ECMontgomeryPrivFactory {}
 
 #[derive(Debug)]
 struct ECMontgomeryMechanism {
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl Mechanism for ECMontgomeryMechanism {
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        self.mechinfo
     }
 
     fn generate_keypair(

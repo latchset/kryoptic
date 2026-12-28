@@ -19,32 +19,138 @@ use crate::pkcs11::*;
 
 use asn1;
 
-fn rsa_raw_mech_info(mtype: CK_MECHANISM_TYPE) -> MechanismInfo {
-    MechanismInfo::new(
-        mtype,
-        MIN_RSA_SIZE_BITS,
-        MAX_RSA_SIZE_BITS,
-        CKF_ENCRYPT
-            | CKF_DECRYPT
-            | CKF_SIGN
-            | CKF_VERIFY
-            | CKF_WRAP
-            | CKF_UNWRAP,
-        KeySizeKind::Bits,
-        Some(CKK_RSA),
-    )
+macro_rules! rsa_mech_info {
+    ($name:ident, $mech_type:expr, $flags:expr) => {
+        static $name: MechanismInfo = MechanismInfo {
+            mech_type: $mech_type,
+            info: CK_MECHANISM_INFO {
+                ulMinKeySize: MIN_RSA_SIZE_BITS as CK_ULONG,
+                ulMaxKeySize: MAX_RSA_SIZE_BITS as CK_ULONG,
+                flags: $flags,
+            },
+            key_sizes_kind: KeySizeKind::Bits,
+            key_type: Some(CKK_RSA),
+        };
+    };
 }
 
-fn rsa_mech_info(mtype: CK_MECHANISM_TYPE, flags: CK_FLAGS) -> MechanismInfo {
-    MechanismInfo::new(
-        mtype,
-        MIN_RSA_SIZE_BITS,
-        MAX_RSA_SIZE_BITS,
-        flags,
-        KeySizeKind::Bits,
-        Some(CKK_RSA),
-    )
-}
+rsa_mech_info!(
+    RSA_X_509_MECHINFO,
+    CKM_RSA_X_509,
+    CKF_ENCRYPT | CKF_DECRYPT | CKF_SIGN | CKF_VERIFY | CKF_WRAP | CKF_UNWRAP
+);
+rsa_mech_info!(
+    RSA_PKCS_MECHINFO,
+    CKM_RSA_PKCS,
+    CKF_ENCRYPT | CKF_DECRYPT | CKF_SIGN | CKF_VERIFY | CKF_WRAP | CKF_UNWRAP
+);
+#[cfg(not(feature = "no_sha1"))]
+rsa_mech_info!(
+    SHA1_RSA_PKCS_MECHINFO,
+    CKM_SHA1_RSA_PKCS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    SHA224_RSA_PKCS_MECHINFO,
+    CKM_SHA224_RSA_PKCS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    SHA256_RSA_PKCS_MECHINFO,
+    CKM_SHA256_RSA_PKCS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    SHA384_RSA_PKCS_MECHINFO,
+    CKM_SHA384_RSA_PKCS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    SHA512_RSA_PKCS_MECHINFO,
+    CKM_SHA512_RSA_PKCS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    SHA3_224_RSA_PKCS_MECHINFO,
+    CKM_SHA3_224_RSA_PKCS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    SHA3_256_RSA_PKCS_MECHINFO,
+    CKM_SHA3_256_RSA_PKCS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    SHA3_384_RSA_PKCS_MECHINFO,
+    CKM_SHA3_384_RSA_PKCS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    SHA3_512_RSA_PKCS_MECHINFO,
+    CKM_SHA3_512_RSA_PKCS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    RSA_PKCS_PSS_MECHINFO,
+    CKM_RSA_PKCS_PSS,
+    CKF_SIGN | CKF_VERIFY
+);
+#[cfg(not(feature = "no_sha1"))]
+rsa_mech_info!(
+    SHA1_RSA_PKCS_PSS_MECHINFO,
+    CKM_SHA1_RSA_PKCS_PSS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    SHA224_RSA_PKCS_PSS_MECHINFO,
+    CKM_SHA224_RSA_PKCS_PSS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    SHA256_RSA_PKCS_PSS_MECHINFO,
+    CKM_SHA256_RSA_PKCS_PSS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    SHA384_RSA_PKCS_PSS_MECHINFO,
+    CKM_SHA384_RSA_PKCS_PSS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    SHA512_RSA_PKCS_PSS_MECHINFO,
+    CKM_SHA512_RSA_PKCS_PSS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    SHA3_224_RSA_PKCS_PSS_MECHINFO,
+    CKM_SHA3_224_RSA_PKCS_PSS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    SHA3_256_RSA_PKCS_PSS_MECHINFO,
+    CKM_SHA3_256_RSA_PKCS_PSS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    SHA3_384_RSA_PKCS_PSS_MECHINFO,
+    CKM_SHA3_384_RSA_PKCS_PSS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    SHA3_512_RSA_PKCS_PSS_MECHINFO,
+    CKM_SHA3_512_RSA_PKCS_PSS,
+    CKF_SIGN | CKF_VERIFY
+);
+rsa_mech_info!(
+    RSA_PKCS_KEY_PAIR_GEN_MECHINFO,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
+    CKF_GENERATE_KEY_PAIR
+);
+rsa_mech_info!(
+    RSA_PKCS_OAEP_MECHINFO,
+    CKM_RSA_PKCS_OAEP,
+    CKF_ENCRYPT | CKF_DECRYPT | CKF_WRAP | CKF_UNWRAP
+);
 
 #[cfg(feature = "no_sha1")]
 const RSA_MECHS_LEN: usize = 21;
@@ -55,132 +161,75 @@ static RSA_MECHS: LazyLock<[Box<dyn Mechanism>; RSA_MECHS_LEN]> =
     LazyLock::new(|| {
         [
             Box::new(RsaPKCSMechanism {
-                minfo: rsa_raw_mech_info(CKM_RSA_X_509),
+                mechinfo: &RSA_X_509_MECHINFO,
             }),
             Box::new(RsaPKCSMechanism {
-                minfo: rsa_raw_mech_info(CKM_RSA_PKCS),
-            }),
-            #[cfg(not(feature = "no_sha1"))]
-            Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(CKM_SHA1_RSA_PKCS, CKF_SIGN | CKF_VERIFY),
-            }),
-            Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA224_RSA_PKCS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
-            }),
-            Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA256_RSA_PKCS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
-            }),
-            Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA384_RSA_PKCS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
-            }),
-            Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA512_RSA_PKCS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
-            }),
-            Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA3_224_RSA_PKCS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
-            }),
-            Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA3_256_RSA_PKCS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
-            }),
-            Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA3_384_RSA_PKCS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
-            }),
-            Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA3_512_RSA_PKCS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
-            }),
-            Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(CKM_RSA_PKCS_PSS, CKF_SIGN | CKF_VERIFY),
+                mechinfo: &RSA_PKCS_MECHINFO,
             }),
             #[cfg(not(feature = "no_sha1"))]
             Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA1_RSA_PKCS_PSS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &SHA1_RSA_PKCS_MECHINFO,
             }),
             Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA224_RSA_PKCS_PSS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &SHA224_RSA_PKCS_MECHINFO,
             }),
             Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA256_RSA_PKCS_PSS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &SHA256_RSA_PKCS_MECHINFO,
             }),
             Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA384_RSA_PKCS_PSS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &SHA384_RSA_PKCS_MECHINFO,
             }),
             Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA512_RSA_PKCS_PSS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &SHA512_RSA_PKCS_MECHINFO,
             }),
             Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA3_224_RSA_PKCS_PSS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &SHA3_224_RSA_PKCS_MECHINFO,
             }),
             Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA3_256_RSA_PKCS_PSS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &SHA3_256_RSA_PKCS_MECHINFO,
             }),
             Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA3_384_RSA_PKCS_PSS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &SHA3_384_RSA_PKCS_MECHINFO,
             }),
             Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_SHA3_512_RSA_PKCS_PSS,
-                    CKF_SIGN | CKF_VERIFY,
-                ),
+                mechinfo: &SHA3_512_RSA_PKCS_MECHINFO,
             }),
             Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_RSA_PKCS_KEY_PAIR_GEN,
-                    CKF_GENERATE_KEY_PAIR,
-                ),
+                mechinfo: &RSA_PKCS_PSS_MECHINFO,
+            }),
+            #[cfg(not(feature = "no_sha1"))]
+            Box::new(RsaPKCSMechanism {
+                mechinfo: &SHA1_RSA_PKCS_PSS_MECHINFO,
             }),
             Box::new(RsaPKCSMechanism {
-                minfo: rsa_mech_info(
-                    CKM_RSA_PKCS_OAEP,
-                    CKF_ENCRYPT | CKF_DECRYPT | CKF_WRAP | CKF_UNWRAP,
-                ),
+                mechinfo: &SHA224_RSA_PKCS_PSS_MECHINFO,
+            }),
+            Box::new(RsaPKCSMechanism {
+                mechinfo: &SHA256_RSA_PKCS_PSS_MECHINFO,
+            }),
+            Box::new(RsaPKCSMechanism {
+                mechinfo: &SHA384_RSA_PKCS_PSS_MECHINFO,
+            }),
+            Box::new(RsaPKCSMechanism {
+                mechinfo: &SHA512_RSA_PKCS_PSS_MECHINFO,
+            }),
+            Box::new(RsaPKCSMechanism {
+                mechinfo: &SHA3_224_RSA_PKCS_PSS_MECHINFO,
+            }),
+            Box::new(RsaPKCSMechanism {
+                mechinfo: &SHA3_256_RSA_PKCS_PSS_MECHINFO,
+            }),
+            Box::new(RsaPKCSMechanism {
+                mechinfo: &SHA3_384_RSA_PKCS_PSS_MECHINFO,
+            }),
+            Box::new(RsaPKCSMechanism {
+                mechinfo: &SHA3_512_RSA_PKCS_PSS_MECHINFO,
+            }),
+            Box::new(RsaPKCSMechanism {
+                mechinfo: &RSA_PKCS_KEY_PAIR_GEN_MECHINFO,
+            }),
+            Box::new(RsaPKCSMechanism {
+                mechinfo: &RSA_PKCS_OAEP_MECHINFO,
             }),
         ]
     });
@@ -196,8 +245,7 @@ static PRIVATE_KEY_FACTORY: LazyLock<Box<dyn ObjectFactory>> =
 /// Registers all RSA mechanisms and key factories
 pub fn register(mechs: &mut Mechanisms, ot: &mut ObjectFactories) {
     for mbox in &(*RSA_MECHS) {
-        let mtype = (*mbox).mechinfo().mech_type();
-        mechs.add_mechanism(mtype, mbox);
+        mechs.add_mechanism((*mbox).mechinfo().mech_type, mbox);
     }
     ot.add_factory(
         ObjectType::new(CKO_PUBLIC_KEY, CKK_RSA),
@@ -645,12 +693,12 @@ impl PrivKeyFactory for RSAPrivFactory {}
 /// Object representing various RSA mechanisms (PKCS#1 v1.5, PSS, OAEP).
 #[derive(Debug)]
 struct RsaPKCSMechanism {
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl Mechanism for RsaPKCSMechanism {
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        self.mechinfo
     }
 
     /// Initializes an RSA encryption operation.
@@ -662,6 +710,9 @@ impl Mechanism for RsaPKCSMechanism {
         mech: &CK_MECHANISM,
         key: &Object,
     ) -> Result<Box<dyn Encryption>> {
+        if self.mechinfo.mech_type != mech.mechanism {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_ENCRYPT != CKF_ENCRYPT {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -672,7 +723,7 @@ impl Mechanism for RsaPKCSMechanism {
         Ok(Box::new(RsaPKCSOperation::encrypt_new(
             mech,
             key,
-            &self.info(),
+            self.mechinfo,
         )?))
     }
 
@@ -685,6 +736,9 @@ impl Mechanism for RsaPKCSMechanism {
         mech: &CK_MECHANISM,
         key: &Object,
     ) -> Result<Box<dyn Decryption>> {
+        if self.mechinfo.mech_type != mech.mechanism {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
         if self.info().flags & CKF_DECRYPT != CKF_DECRYPT {
             return Err(CKR_MECHANISM_INVALID)?;
         }
@@ -695,7 +749,7 @@ impl Mechanism for RsaPKCSMechanism {
         Ok(Box::new(RsaPKCSOperation::decrypt_new(
             mech,
             key,
-            &self.info(),
+            self.mechinfo,
         )?))
     }
 
@@ -718,7 +772,7 @@ impl Mechanism for RsaPKCSMechanism {
         Ok(Box::new(RsaPKCSOperation::sign_new(
             mech,
             key,
-            &self.info(),
+            self.mechinfo,
         )?))
     }
 
@@ -741,7 +795,7 @@ impl Mechanism for RsaPKCSMechanism {
         Ok(Box::new(RsaPKCSOperation::verify_new(
             mech,
             key,
-            &self.info(),
+            self.mechinfo,
         )?))
     }
 
@@ -766,7 +820,7 @@ impl Mechanism for RsaPKCSMechanism {
         Ok(Box::new(RsaPKCSOperation::verify_signature_new(
             mech,
             key,
-            &self.info(),
+            self.mechinfo,
             signature,
         )?))
     }
@@ -866,7 +920,7 @@ impl Mechanism for RsaPKCSMechanism {
             wrapping_key,
             key_template.as_key_factory()?.export_for_wrapping(key)?,
             data,
-            &self.info(),
+            self.mechinfo,
         )
     }
 
@@ -891,7 +945,7 @@ impl Mechanism for RsaPKCSMechanism {
             return Err(CKR_MECHANISM_INVALID)?;
         }
         let keydata =
-            RsaPKCSOperation::unwrap(mech, wrapping_key, data, &self.info())?;
+            RsaPKCSOperation::unwrap(mech, wrapping_key, data, self.mechinfo)?;
         key_template
             .as_key_factory()?
             .import_from_wrapped(keydata, template)

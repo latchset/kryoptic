@@ -60,7 +60,7 @@ struct HMACSaveState<'a> {
 #[derive(Debug)]
 pub struct HMACOperation {
     /// The Specific HMAC mechanism
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     /// The raw key to be used in the HMAC operation
     key: Vec<u8>,
     /// The associated Hash output size
@@ -98,13 +98,13 @@ impl Drop for HMACOperation {
 
 impl HMACOperation {
     pub fn internal(
-        mech: CK_MECHANISM_TYPE,
+        mechinfo: &'static MechanismInfo,
         key: Vec<u8>,
         outputlen: usize,
     ) -> Result<HMACOperation> {
-        let hash = hmac_mech_to_hash_mech(mech)?;
+        let hash = hmac_mech_to_hash_mech(mechinfo.mech_type)?;
         let mut hmac = HMACOperation {
-            mech: mech,
+            mechinfo: mechinfo,
             key: key,
             hashlen: hash::hash_size(hash),
             blocklen: hash::block_size(hash),
@@ -123,7 +123,7 @@ impl HMACOperation {
 
     /// Instantiates a new HMAC operation
     pub fn new(
-        mech: CK_MECHANISM_TYPE,
+        mechinfo: &'static MechanismInfo,
         mut key: HmacKey,
         outputlen: usize,
         signature: Option<&[u8]>,
@@ -133,7 +133,8 @@ impl HMACOperation {
             return Err((*kats::HMAC_SELFTEST).result)?;
         }
         let requires_login = key.always_auth;
-        let mut hmac = HMACOperation::internal(mech, key.take(), outputlen)?;
+        let mut hmac =
+            HMACOperation::internal(mechinfo, key.take(), outputlen)?;
         hmac.requires_login = requires_login;
         if let Some(s) = signature {
             if s.len() != outputlen {
@@ -145,7 +146,7 @@ impl HMACOperation {
     }
 
     pub fn restore(
-        mech: CK_MECHANISM_TYPE,
+        mechinfo: &'static MechanismInfo,
         key: HmacKey,
         signature: Option<&[u8]>,
         state: &[u8],
@@ -159,9 +160,9 @@ impl HMACOperation {
 
         let outputlen = save_state.outputlen as usize;
 
-        let mut op = Self::new(mech, key, outputlen, signature)?;
+        let mut op = Self::new(mechinfo, key, outputlen, signature)?;
 
-        let hash = hmac_mech_to_hash_mech(mech)?;
+        let hash = hmac_mech_to_hash_mech(mechinfo.mech_type)?;
         op.inner = hash::internal_hash_restore_op(hash, save_state.dgst_state)?;
         op.state = OpIntState::Updated;
         Ok(op)
@@ -261,8 +262,8 @@ impl HMACOperation {
 }
 
 impl MechOperation for HMACOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {

@@ -20,17 +20,21 @@ use crate::native::pbkdf2::pbkdf2_derive;
 #[cfg(feature = "fips")]
 use crate::ossl::pbkdf2::pbkdf2_derive;
 
+static PKCS5_PBKD2_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_PKCS5_PBKD2,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: 0,
+        ulMaxKeySize: 0,
+        flags: CKF_GENERATE,
+    },
+    key_sizes_kind: KeySizeKind::Unused,
+    key_type: None,
+};
+
 /// Object that holds Mechanisms for PBKDF2
 static PBKDF2_MECH: LazyLock<Box<dyn Mechanism>> = LazyLock::new(|| {
     Box::new(PBKDF2Mechanism {
-        minfo: MechanismInfo::new(
-            CKM_PKCS5_PBKD2,
-            0,
-            0,
-            CKF_GENERATE,
-            KeySizeKind::Unused,
-            None,
-        ),
+        mechinfo: &PKCS5_PBKD2_MECHINFO,
     })
 });
 
@@ -43,7 +47,7 @@ pub fn register(mechs: &mut Mechanisms, _: &mut ObjectFactories) {
 #[derive(Debug)]
 struct PBKDF2Mechanism {
     /// Mechanism information (flags, key size limits).
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl PBKDF2Mechanism {
@@ -74,7 +78,7 @@ impl PBKDF2Mechanism {
  * files for FIPS/non-FIPS */
 impl Mechanism for PBKDF2Mechanism {
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        self.mechinfo
     }
 
     fn generate_key(
@@ -84,10 +88,10 @@ impl Mechanism for PBKDF2Mechanism {
         mechanisms: &Mechanisms,
         objfactories: &ObjectFactories,
     ) -> Result<Object> {
-        if self.info().flags & CKF_GENERATE != CKF_GENERATE {
+        if mech.mechanism != self.mechinfo.mech_type {
             return Err(CKR_MECHANISM_INVALID)?;
         }
-        if mech.mechanism != CKM_PKCS5_PBKD2 {
+        if self.info().flags & CKF_GENERATE != CKF_GENERATE {
             return Err(CKR_MECHANISM_INVALID)?;
         }
 

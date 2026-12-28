@@ -18,36 +18,49 @@ use crate::object::{
 use crate::ossl::hkdf::HKDFOperation;
 use crate::pkcs11::*;
 
+static HKDF_DERIVE_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_HKDF_DERIVE,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: 0,
+        ulMaxKeySize: 0,
+        flags: CKF_DERIVE,
+    },
+    key_sizes_kind: KeySizeKind::Unused,
+    key_type: Some(CKK_HKDF),
+};
+
+static HKDF_DATA_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_HKDF_DATA,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: 0,
+        ulMaxKeySize: 0,
+        flags: CKF_DERIVE,
+    },
+    key_sizes_kind: KeySizeKind::Unused,
+    key_type: Some(CKK_HKDF),
+};
+
+static HKDF_KEY_GEN_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_HKDF_KEY_GEN,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: MIN_GENERIC_SECRET_KEY_SIZE as CK_ULONG,
+        ulMaxKeySize: MAX_GENERIC_SECRET_KEY_SIZE as CK_ULONG,
+        flags: CKF_GENERATE,
+    },
+    key_sizes_kind: KeySizeKind::Bytes,
+    key_type: Some(CKK_HKDF),
+};
+
 /// Object that holds Mechanisms for HKDF
 static HKDF_MECHS: LazyLock<[Box<dyn Mechanism>; 3]> = LazyLock::new(|| {
     [
         Box::new(HKDFMechanism {
-            minfo: MechanismInfo::new(
-                CKM_HKDF_DERIVE,
-                0,
-                0,
-                CKF_DERIVE,
-                KeySizeKind::Unused,
-                Some(CKK_HKDF),
-            ),
+            mechinfo: &HKDF_DERIVE_MECHINFO,
         }),
         Box::new(HKDFMechanism {
-            minfo: MechanismInfo::new(
-                CKM_HKDF_DATA,
-                0,
-                0,
-                CKF_DERIVE,
-                KeySizeKind::Unused,
-                Some(CKK_HKDF),
-            ),
+            mechinfo: &HKDF_DATA_MECHINFO,
         }),
-        Box::new(GenericSecretKeyMechanism::new(
-            CKM_HKDF_KEY_GEN,
-            CKK_HKDF,
-            MIN_GENERIC_SECRET_KEY_SIZE,
-            MAX_GENERIC_SECRET_KEY_SIZE,
-            KeySizeKind::Bytes,
-        )),
+        Box::new(GenericSecretKeyMechanism::new(&HKDF_KEY_GEN_MECHINFO)),
     ]
 });
 
@@ -57,8 +70,7 @@ static HKDF_KEY_FACTORY: LazyLock<Box<dyn ObjectFactory>> =
 /// Registers all HKDF related mechanisms
 pub fn register(mechs: &mut Mechanisms, ot: &mut ObjectFactories) {
     for mbox in &(*HKDF_MECHS) {
-        let mtype = (*mbox).mechinfo().mech_type();
-        mechs.add_mechanism(mtype, mbox);
+        mechs.add_mechanism((*mbox).mechinfo().mech_type, mbox);
     }
     ot.add_factory(
         ObjectType::new(CKO_SECRET_KEY, CKK_HKDF),
@@ -69,13 +81,13 @@ pub fn register(mechs: &mut Mechanisms, ot: &mut ObjectFactories) {
 /// Object that represents the HKDF mechanism
 #[derive(Debug)]
 struct HKDFMechanism {
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl Mechanism for HKDFMechanism {
     /// Returns a reference to the mechanism info
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        self.mechinfo
     }
 
     /// Initializes a HKDF Derive operation
@@ -86,7 +98,7 @@ impl Mechanism for HKDFMechanism {
 
         match mech.mechanism {
             CKM_HKDF_DERIVE | CKM_HKDF_DATA => {
-                Ok(Box::new(HKDFOperation::new(mech)?))
+                Ok(Box::new(HKDFOperation::new(mech, self.mechinfo)?))
             }
             _ => Err(CKR_MECHANISM_INVALID)?,
         }

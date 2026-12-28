@@ -67,28 +67,37 @@ fn mlkem_public_key_info(
     Ok(())
 }
 
+// ML-KEM Mechanism Info structs
+static ML_KEM_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_ML_KEM,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: ML_KEM_512_EK_SIZE as CK_ULONG,
+        ulMaxKeySize: ML_KEM_1024_EK_SIZE as CK_ULONG,
+        flags: CKF_ENCAPSULATE | CKF_DECAPSULATE,
+    },
+    key_sizes_kind: KeySizeKind::Bytes,
+    key_type: Some(CKK_ML_KEM),
+};
+
+static ML_KEM_KEY_PAIR_GEN_MECHINFO: MechanismInfo = MechanismInfo {
+    mech_type: CKM_ML_KEM_KEY_PAIR_GEN,
+    info: CK_MECHANISM_INFO {
+        ulMinKeySize: ML_KEM_512_EK_SIZE as CK_ULONG,
+        ulMaxKeySize: ML_KEM_1024_EK_SIZE as CK_ULONG,
+        flags: CKF_GENERATE_KEY_PAIR,
+    },
+    key_sizes_kind: KeySizeKind::Bytes,
+    key_type: Some(CKK_ML_KEM),
+};
+
 /// Object that holds Mechanisms for MLKEM
 static MLKEM_MECHS: LazyLock<[Box<dyn Mechanism>; 2]> = LazyLock::new(|| {
     [
         Box::new(MlKemMechanism {
-            minfo: MechanismInfo::new(
-                CKM_ML_KEM,
-                ML_KEM_512_EK_SIZE,
-                ML_KEM_1024_EK_SIZE,
-                CKF_ENCAPSULATE | CKF_DECAPSULATE,
-                KeySizeKind::Bytes,
-                Some(CKK_ML_KEM),
-            ),
+            mechinfo: &ML_KEM_MECHINFO,
         }),
         Box::new(MlKemMechanism {
-            minfo: MechanismInfo::new(
-                CKM_ML_KEM_KEY_PAIR_GEN,
-                ML_KEM_512_EK_SIZE,
-                ML_KEM_1024_EK_SIZE,
-                CKF_GENERATE_KEY_PAIR,
-                KeySizeKind::Bytes,
-                Some(CKK_ML_KEM),
-            ),
+            mechinfo: &ML_KEM_KEY_PAIR_GEN_MECHINFO,
         }),
     ]
 });
@@ -104,8 +113,7 @@ static PRIVATE_KEY_FACTORY: LazyLock<Box<dyn ObjectFactory>> =
 /// Registers all ML-KEM related mechanisms and key factories
 pub fn register(mechs: &mut Mechanisms, ot: &mut ObjectFactories) {
     for mbox in &(*MLKEM_MECHS) {
-        let mtype = (*mbox).mechinfo().mech_type();
-        mechs.add_mechanism(mtype, mbox);
+        mechs.add_mechanism((*mbox).mechinfo().mech_type, mbox);
     }
 
     ot.add_factory(
@@ -374,12 +382,12 @@ impl PrivKeyFactory for MlKemPrivFactory {}
 #[derive(Debug)]
 
 struct MlKemMechanism {
-    minfo: MechanismInfo,
+    mechinfo: &'static MechanismInfo,
 }
 
 impl Mechanism for MlKemMechanism {
     fn mechinfo(&self) -> &MechanismInfo {
-        &self.minfo
+        self.mechinfo
     }
 
     /// Get expected length of the encapsulated ciphertext for given key

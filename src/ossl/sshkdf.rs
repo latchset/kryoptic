@@ -21,7 +21,7 @@ use crate::fips::FipsApproval;
 
 #[derive(Debug)]
 pub struct SSHKDFOperation {
-    mech: CK_MECHANISM_TYPE,
+    mechinfo: &'static MechanismInfo,
     state: OpIntState,
     prf: CK_MECHANISM_TYPE,
     purpose: SshKdfPurpose,
@@ -32,7 +32,10 @@ pub struct SSHKDFOperation {
 }
 
 impl SSHKDFOperation {
-    pub fn new(mech: &CK_MECHANISM) -> Result<SSHKDFOperation> {
+    pub fn new(
+        mech: &CK_MECHANISM,
+        mechinfo: &'static MechanismInfo,
+    ) -> Result<SSHKDFOperation> {
         let params = mech.get_parameters::<KR_SSHKDF_PARAMS>()?;
 
         if !is_valid_hash(params.prfHashMechanism) {
@@ -50,7 +53,7 @@ impl SSHKDFOperation {
         };
 
         Ok(SSHKDFOperation {
-            mech: mech.mechanism,
+            mechinfo: mechinfo,
             state: OpIntState::Initialized,
             prf: params.prfHashMechanism,
             purpose: purpose,
@@ -69,8 +72,8 @@ impl SSHKDFOperation {
 }
 
 impl MechOperation for SSHKDFOperation {
-    fn mechanism(&self) -> Result<CK_MECHANISM_TYPE> {
-        Ok(self.mech)
+    fn mechinfo(&self) -> Result<&'static MechanismInfo> {
+        Ok(self.mechinfo)
     }
 
     fn finalized(&self) -> bool {
@@ -103,7 +106,7 @@ impl Derive for SSHKDFOperation {
                 common_derive_data_object(template, objfactories, 0)?
             }
             _ => common_derive_key_object(
-                self.mech,
+                self.mechinfo.mech_type,
                 key,
                 template,
                 objfactories,
