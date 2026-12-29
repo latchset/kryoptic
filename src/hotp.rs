@@ -680,7 +680,7 @@ impl Verify for HOTPOperation {
                     /* As in sign_final, the stored counter must
                      * advance past the matched value, wrapping at
                      * u64::MAX as in sign_final. */
-                    self.counter = c_val.wrapping_add(1)                        .to_be_bytes();
+                    self.counter = c_val.wrapping_add(1).to_be_bytes();
                     self.update = Some(true);
                 }
                 return Ok(());
