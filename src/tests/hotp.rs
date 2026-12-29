@@ -293,3 +293,66 @@ fn test_totp_vectors() {
 
     testtokn.finalize();
 }
+
+#[cfg(not(feature = "no_sha1"))]
+#[test]
+#[parallel]
+fn test_hotp_counter_wraps_safely() {
+    let mut testtokn =
+        TestToken::initialized("test_hotp_counter_wraps_safely", None);
+    let session = testtokn.get_session(true);
+
+    testtokn.login();
+
+    let secret = b"12345678901234567890";
+    let counter = (u64::MAX - 1).to_be_bytes();
+
+    let client = import_object(
+        session,
+        CKO_OTP_KEY,
+        &[
+            (CKA_KEY_TYPE, CKK_HOTP),
+            (CKA_OTP_COUNTER_REQUIREMENT, CK_OTP_PARAM_OPTIONAL),
+        ],
+        &[(CKA_VALUE, secret), (CKA_OTP_COUNTER, &counter)],
+        &[(CKA_SIGN, true), (CKA_VERIFY, true)],
+    )
+    .expect("Importing HOTP key failed");
+
+    /* Counter u64::MAX - 1 is usable and advances the stored
+     * counter to u64::MAX. */
+    let otp = generate_otp(session, client);
+
+    /* Signing at u64::MAX wraps the stored counter to 0 instead of
+     * panicking in debug builds. */
+    let otp_max_client = generate_otp(session, client);
+    assert_eq!(otp_max_client.len(), otp.len());
+
+    let server = import_object(
+        session,
+        CKO_OTP_KEY,
+        &[
+            (CKA_KEY_TYPE, CKK_HOTP),
+            (CKA_OTP_COUNTER_REQUIREMENT, CK_OTP_PARAM_OPTIONAL),
+        ],
+        &[(CKA_VALUE, secret), (CKA_OTP_COUNTER, &counter)],
+        &[(CKA_SIGN, true), (CKA_VERIFY, true)],
+    )
+    .expect("Importing HOTP key failed");
+
+    let ret = verify_otp(session, server, &otp);
+    assert_eq!(ret, CKR_OK);
+
+    /* A match at u64::MAX is accepted and wraps the stored
+     * counter to 0. */
+    let otp_max = generate_totp(session, server, u64::MAX);
+    let ret = verify_otp(session, server, &otp_max);
+    assert_eq!(ret, CKR_OK);
+
+    /* After wrapping, counter 0 is the next expected value. */
+    let otp_zero = generate_totp(session, server, 0);
+    let ret = verify_otp(session, server, &otp_zero);
+    assert_eq!(ret, CKR_OK);
+
+    testtokn.finalize();
+}
