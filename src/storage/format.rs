@@ -37,28 +37,40 @@ pub fn user_flags(
     } else {
         info.max_attempts - info.cur_attempts
     };
+    let (locked, final_try, count_low) = if user_type == CKU_SO {
+        (
+            CKF_SO_PIN_LOCKED,
+            CKF_SO_PIN_FINAL_TRY,
+            CKF_SO_PIN_COUNT_LOW,
+        )
+    } else if user_type == CKU_USER {
+        (
+            CKF_USER_PIN_LOCKED,
+            CKF_USER_PIN_FINAL_TRY,
+            CKF_USER_PIN_COUNT_LOW,
+        )
+    } else {
+        return;
+    };
+    if remaining == 0 {
+        *flag |= locked;
+    } else if remaining == 1 {
+        *flag |= final_try;
+    }
+    /* PKCS#11 defines COUNT_LOW as an incorrect PIN having been
+     * entered at least once since the last successful authentication,
+     * so it is raised from the first failed attempt onwards. */
+    if info.cur_attempts > 0 {
+        *flag |= count_low;
+    }
     if user_type == CKU_SO {
-        *flag |= match remaining {
-            0 => CKF_SO_PIN_LOCKED,
-            1 => CKF_SO_PIN_FINAL_TRY,
-            2 | 3 => CKF_SO_PIN_COUNT_LOW,
-            _ => 0,
-        };
         if info.default_pin {
             *flag |= CKF_SO_PIN_TO_BE_CHANGED;
         }
-    } else if user_type == CKU_USER {
-        *flag |= match remaining {
-            0 => CKF_USER_PIN_LOCKED,
-            1 => CKF_USER_PIN_FINAL_TRY,
-            2 | 3 => CKF_USER_PIN_COUNT_LOW,
-            _ => 0,
-        };
-        if info.default_pin {
-            *flag |= CKF_USER_PIN_TO_BE_CHANGED;
-        } else {
-            *flag |= CKF_USER_PIN_INITIALIZED;
-        }
+    } else if info.default_pin {
+        *flag |= CKF_USER_PIN_TO_BE_CHANGED;
+    } else {
+        *flag |= CKF_USER_PIN_INITIALIZED;
     }
 }
 

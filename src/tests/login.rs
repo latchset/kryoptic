@@ -97,3 +97,74 @@ fn test_login_close_all() {
     assert_eq!(ret, CKR_OK);
     assert_eq!(info.state, CKS_RW_PUBLIC_SESSION);
 }
+
+#[test]
+#[parallel]
+fn test_pin_status_flags() {
+    let mut testtokn = TestToken::initialized("test_pin_status_flags", None);
+    /* NSS DB has no SO PIN and no PIN attempt counters */
+    if testtokn.dbtype == "nssdb" {
+        testtokn.finalize();
+        return;
+    }
+    let session = testtokn.get_session(true);
+    let slot = testtokn.get_slot();
+
+    let token_flags = |slot| {
+        let mut info = CK_TOKEN_INFO::default();
+        assert_eq!(fn_get_token_info(slot, &mut info), CKR_OK);
+        info.flags
+    };
+    let login = |user_type, pin: &str| {
+        fn_login(
+            session,
+            user_type,
+            pin.as_ptr() as *mut _,
+            pin.len() as CK_ULONG,
+        )
+    };
+
+    /* One incorrect PIN is enough for COUNT_LOW, for both user types. */
+    assert_eq!(login(CKU_USER, "wrong pin"), CKR_PIN_INCORRECT);
+    let flags = token_flags(slot);
+    assert_ne!(flags & CKF_USER_PIN_COUNT_LOW, 0);
+    assert_eq!(flags & CKF_USER_PIN_FINAL_TRY, 0);
+    assert_eq!(flags & CKF_USER_PIN_LOCKED, 0);
+
+    assert_eq!(login(CKU_SO, "wrong pin"), CKR_PIN_INCORRECT);
+    let flags = token_flags(slot);
+    assert_ne!(flags & CKF_SO_PIN_COUNT_LOW, 0);
+    assert_eq!(flags & CKF_SO_PIN_FINAL_TRY, 0);
+    assert_eq!(flags & CKF_SO_PIN_LOCKED, 0);
+
+    /* Lock the user PIN (10 attempts in total). */
+    for _ in 0..9 {
+        let ret = login(CKU_USER, "wrong pin");
+        assert!(ret == CKR_PIN_INCORRECT || ret == CKR_PIN_LOCKED);
+    }
+    let flags = token_flags(slot);
+    assert_ne!(flags & CKF_USER_PIN_LOCKED, 0);
+
+    /* The SO resetting the user PIN clears the locked state. */
+    assert_eq!(login(CKU_SO, SO_PIN), CKR_OK);
+    let new_pin = "new user pin";
+    assert_eq!(
+        fn_init_pin(
+            session,
+            new_pin.as_ptr() as *mut _,
+            new_pin.len() as CK_ULONG,
+        ),
+        CKR_OK
+    );
+    assert_eq!(fn_logout(session), CKR_OK);
+
+    let flags = token_flags(slot);
+    assert_eq!(flags & CKF_USER_PIN_LOCKED, 0);
+    assert_eq!(flags & CKF_USER_PIN_FINAL_TRY, 0);
+    assert_eq!(flags & CKF_USER_PIN_COUNT_LOW, 0);
+
+    assert_eq!(login(CKU_USER, new_pin), CKR_OK);
+    assert_eq!(fn_logout(session), CKR_OK);
+
+    testtokn.finalize();
+}
