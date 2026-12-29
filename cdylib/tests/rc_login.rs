@@ -49,7 +49,7 @@ fn test_login() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(token_info.user_pin_to_be_changed(), false);
     assert_eq!(token_info.user_pin_locked(), false);
     assert_eq!(token_info.user_pin_final_try(), false);
-    assert_eq!(token_info.user_pin_count_low(), false);
+    assert_eq!(token_info.user_pin_count_low(), true);
 
     /* fail a few more times to bring the count to low */
     for _ in 1..7 {

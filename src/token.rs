@@ -425,8 +425,19 @@ impl Token {
 
         self.storage.set_user_pin(&self.facilities, utype, pin)?;
 
-        if utype == CKU_USER {
-            self.info.flags |= CKF_USER_PIN_INITIALIZED;
+        /* The new PIN starts with a fresh retry count, so clear any
+         * locked/final-try/count-low state left over from the old PIN
+         * (for example after the SO resets a locked user PIN). */
+        self.update_auth_flags(utype, 0);
+        match utype {
+            CKU_USER => {
+                self.info.flags |= CKF_USER_PIN_INITIALIZED;
+                self.info.flags &= !CKF_USER_PIN_TO_BE_CHANGED;
+            }
+            CKU_SO => {
+                self.info.flags &= !CKF_SO_PIN_TO_BE_CHANGED;
+            }
+            _ => (),
         }
         Ok(())
     }
