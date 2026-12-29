@@ -23,6 +23,8 @@ use crate::object::{Object, ObjectType};
 use crate::pkcs11::*;
 use crate::session::OpIntState;
 
+use constant_time_eq::constant_time_eq;
+
 /// Object that holds HOTP Mechanisms
 pub(crate) static HOTP_MECHS: LazyLock<[Box<dyn Mechanism>; 2]> =
     LazyLock::new(|| {
@@ -603,9 +605,12 @@ impl Sign for HOTPOperation {
         }
 
         if self.update.is_some() {
-            let mut c_val = u64::from_be_bytes(self.counter);
-            c_val += 1;
-            self.counter = c_val.to_be_bytes();
+            /* Advance the stored counter, wrapping at u64::MAX instead of
+             * panicking in debug builds. A caller supplied counter (update
+             * is None) is unaffected. */
+            self.counter = u64::from_be_bytes(self.counter)
+                .wrapping_add(1)
+                .to_be_bytes();
             self.update = Some(true);
         }
 
@@ -670,14 +675,17 @@ impl Verify for HOTPOperation {
             let current_counter = c_val.to_be_bytes();
             let mut otp = vec![0u8; self.length];
             self.generate_otp(&current_counter, &mut otp)?;
-            if signature == otp {
+            if constant_time_eq(signature, &otp) {
                 if self.update.is_some() {
-                    self.counter = (c_val + 1).to_be_bytes();
+                    /* As in sign_final, the stored counter must
+                     * advance past the matched value, wrapping at
+                     * u64::MAX as in sign_final. */
+                    self.counter = c_val.wrapping_add(1)                        .to_be_bytes();
                     self.update = Some(true);
                 }
                 return Ok(());
             }
-            c_val += 1;
+            c_val = c_val.wrapping_add(1);
         }
         Err(CKR_SIGNATURE_INVALID)?
     }
