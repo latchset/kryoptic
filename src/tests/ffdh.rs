@@ -280,6 +280,107 @@ fn test_ffdh_derive() {
     assert_eq!(value, shared_secret);
 }
 
+/* The shared secret of this pair starts with a zero byte, which must be kept */
+#[test]
+#[parallel]
+fn test_ffdh_derive_leading_zero() {
+    let mut testtokn =
+        TestToken::initialized("test_ffdh_derive_leading_zero", None);
+
+    let session = testtokn.get_session(true);
+
+    /* login */
+    testtokn.login();
+
+    let privkey = hex::decode(
+        "78502F2AF8969B51D50D2756BAA5EF936FA735B2B2F8423E00D347FF6FB078F1\
+         4BFA8B2A01A4CBF700C4861A7C65C7EFA026B6AAA7A60B944B09364D29AC3A9C\
+         10F6066AA0BB0115BA15E3934A6C9E981B5732E03A32FC23B3B320089F4EA6CF\
+         B31C6C7107E99C3063751238D21352BE40B602F94131D9C2D26E3444437D58ED\
+         0793D48ACC50749235F26B66837923750E5801F91ED3584A585A0FB213142312\
+         A438BE35A309D87009C30F40D49D2ED554F9D6BCBE84F54AB6382E7425FCADAE\
+         D9D11909FA4624647B963605BC68896A34DA5C7F20447AD19C3381F87F40DC63\
+         969855A50E92D4448E432189697F7CAB4191D2B1756BB01FF62D4CA1661F6A33",
+    )
+    .expect("Failed to decode Private FFDHE2048 Key value");
+
+    let peerpub = hex::decode(
+        "0000000000000000000000000000000000000000000000000000000000000000\
+         0000000000000000000000000000000000000000000000000000000000000000\
+         0000000000000000000000000000000000000000000000000000000000000000\
+         0000000000000000000000000000000000000000000000000000000000000000\
+         0000000000000000000000000000000000000000000000000000000000000000\
+         0000000000000000000000000000000000000000000000000000000000000000\
+         0000004000000000000000000000000000000000000000000000000000000000\
+         0000000000000000000000000000000000000000000000000000000000000000",
+    )
+    .expect("Failed to decode Peer Public FFDHE2048 Key value");
+
+    let shared_secret = hex::decode(
+        "0022DE16DAB2481575A167DB3B06F49E9697994097F51C0C79B7AB11562BD7C0\
+         DAE0E9233B5A6F7FD75A9EC2864946992706D82B16A76EA189920D77F5A12565\
+         A1C0F8154E2FFE447F40C0DB6C8D11F435E40F5A31FC2453E543E751B0AD223E\
+         147D9C01917AF7888BB000CB2EAF2FFE0F387D2BDCD36DA9F7BD081C93442557\
+         EA3786E8F9303524BB539224529CE99A89CFA0C44433087138EB7DAE0032FE6B\
+         93740AAB6765D02F21B22E57C10EFDB099375C61753A551801B02CA8DD17CD9E\
+         DC74936ED0E9A52FBBF70DAB15C3195A79D1729C7C875F4E26AED53C83984613\
+         26DB9443220AE1D875014DDD1AB8701107605FD5147E3781A4075D19CA21DFC3",
+    )
+    .expect("Failed to decode Shared Secret value");
+    assert_eq!(shared_secret[0], 0);
+
+    let priv_handle = ret_or_panic!(import_object(
+        session,
+        CKO_PRIVATE_KEY,
+        &[(CKA_KEY_TYPE, CKK_DH),],
+        &[
+            (CKA_PRIME, &FFDHE2048_P),
+            (CKA_BASE, &GENERATOR2),
+            (CKA_VALUE, &privkey),
+        ],
+        &[(CKA_DERIVE, true)],
+    ));
+
+    let mut mechanism: CK_MECHANISM = CK_MECHANISM {
+        mechanism: CKM_DH_PKCS_DERIVE,
+        pParameter: void_ptr!(peerpub.as_ptr()),
+        ulParameterLen: peerpub.len() as CK_ULONG,
+    };
+
+    /* No length, the full length, and one that cuts leading bytes */
+    for value_len in [None, Some(256), Some(255), Some(32)] {
+        let mut ulongs = vec![
+            (CKA_CLASS, CKO_SECRET_KEY),
+            (CKA_KEY_TYPE, CKK_GENERIC_SECRET),
+        ];
+        if let Some(len) = value_len {
+            ulongs.push((CKA_VALUE_LEN, len as CK_ULONG));
+        }
+        let derive_template = make_attr_template(
+            &ulongs,
+            &[],
+            &[(CKA_SENSITIVE, false), (CKA_EXTRACTABLE, true)],
+        );
+
+        let mut handle = CK_INVALID_HANDLE;
+        let ret = fn_derive_key(
+            session,
+            &mut mechanism,
+            priv_handle,
+            derive_template.as_ptr() as *mut _,
+            derive_template.len() as CK_ULONG,
+            &mut handle,
+        );
+        assert_eq!(ret, CKR_OK);
+
+        let expected = &shared_secret[256 - value_len.unwrap_or(256)..];
+        let value = ret_or_panic!(extract_key_value(session, handle));
+        assert_eq!(value, expected);
+    }
+
+    testtokn.finalize();
+}
+
 #[test]
 #[parallel]
 fn test_ffdh_public_key_info() {

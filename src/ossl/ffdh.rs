@@ -198,36 +198,7 @@ impl Derive for FFDHOperation {
 
         let outlen = ffdh.derive(&mut peer, &mut secret)?;
         if outlen != req_len {
-            if req_len != pkey_size {
-                return Err(CKR_GENERAL_ERROR)?;
-            }
-            /* FFDH maximum secret length is not fully deterministic and can
-             * vary slightly. The maximum length may have been requested
-             * because no CKA_VALUE_LEN was found and recommend_key_size()
-             * may just reflect back the key size when the underlying key can
-             * be of any length. Recheck if that is the case and accept the
-             * shorter secret if so */
-            let ret = match factory
-                .as_secret_key_factory()?
-                .recommend_key_size(outlen)
-            {
-                Ok(len) => {
-                    if outlen == len {
-                        Ok(())
-                    } else {
-                        Err(CKR_TEMPLATE_INCONSISTENT)?
-                    }
-                }
-                Err(_) => Err(CKR_TEMPLATE_INCONSISTENT)?,
-            };
-            match ret {
-                Ok(()) => {
-                    secret.reduce(outlen)?;
-                }
-                Err(e) => {
-                    return Err(e);
-                }
-            }
+            return Err(CKR_GENERAL_ERROR)?;
         }
 
         let (mut obj, _) = common_derive_key_object(

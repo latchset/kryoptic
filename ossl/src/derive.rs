@@ -892,6 +892,20 @@ impl FfdhDerive {
             trace_ossl!("EVP_PKEY_derive_init()");
             return Err(Error::new(ErrorKind::OsslError));
         }
+
+        /* Keep the leading zeros of the shared secret, OpenSSL strips them
+         * by default */
+        let pad: c_uint = 1;
+        let mut params_builder = OsslParamBuilder::with_capacity(1);
+        params_builder.add_uint(cstr!(OSSL_EXCHANGE_PARAM_PAD), &pad)?;
+        let params = params_builder.finalize();
+        let ret = unsafe {
+            EVP_PKEY_CTX_set_params(pctx.ctx.as_mut_ptr(), params.as_ptr())
+        };
+        if ret != 1 {
+            trace_ossl!("EVP_PKEY_CTX_set_params()");
+            return Err(Error::new(ErrorKind::OsslError));
+        }
         Ok(pctx)
     }
 
