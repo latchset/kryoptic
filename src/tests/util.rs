@@ -143,6 +143,41 @@ pub fn decrypt_update(
     Ok(dec)
 }
 
+/// Feeds `data` in parts of the lengths in `parts`, repeated as needed, to an
+/// update function that writes its output over its input
+pub fn update_in_place(
+    session: CK_SESSION_HANDLE,
+    update: extern "C" fn(
+        CK_SESSION_HANDLE,
+        CK_BYTE_PTR,
+        CK_ULONG,
+        CK_BYTE_PTR,
+        CK_ULONG_PTR,
+    ) -> CK_RV,
+    data: &[u8],
+    parts: &[usize],
+) -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut rest = data;
+    for part in parts.iter().cycle() {
+        if rest.is_empty() {
+            break;
+        }
+        let (now, later) = rest.split_at(std::cmp::min(*part, rest.len()));
+        rest = later;
+        /* leave room for the data held back from earlier parts */
+        let mut buf = vec![0u8; data.len() + 32];
+        buf[..now.len()].copy_from_slice(now);
+        let ptr = buf.as_mut_ptr();
+        let mut out_len = buf.len() as CK_ULONG;
+        let ret =
+            update(session, ptr, now.len() as CK_ULONG, ptr, &mut out_len);
+        assert_eq!(ret, CKR_OK);
+        output.extend_from_slice(&buf[..out_len as usize]);
+    }
+    output
+}
+
 pub fn decrypt_final(session: CK_SESSION_HANDLE) -> Result<Vec<u8>> {
     let mut dec_len: CK_ULONG = 0;
     let ret = fn_decrypt_final(session, std::ptr::null_mut(), &mut dec_len);

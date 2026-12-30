@@ -9,7 +9,8 @@ use crate::error::Result;
 use crate::get_random_data;
 use crate::mechanism::*;
 use crate::misc::{
-    bytes_to_slice, bytes_to_slice_mut, void_ptr, zeromem, SecVec,
+    bytes_to_slice, bytes_to_slice_mut, input_apart_from, void_ptr, zeromem,
+    SecVec,
 };
 use crate::object::Object;
 use crate::ossl::common::osslctx;
@@ -1313,6 +1314,18 @@ impl Encryption for AesOperation {
         #[cfg(feature = "fips")]
         self.fips_approval.clear();
 
+        let mut copy = SecVec::new();
+        let plain = match self.mech {
+            /* the block completed from the auxiliary buffer is written
+             * before the rest of the input is read */
+            CKM_AES_ECB | CKM_AES_CBC | CKM_AES_CBC_PAD
+                if self.buffer.len() > 0 =>
+            {
+                input_apart_from(plain, cipher, &mut copy)
+            }
+            _ => plain,
+        };
+
         let mut plain_buf = plain;
         let mut cipher_offset = 0;
         let mut plain_offset = 0;
@@ -1806,6 +1819,22 @@ impl Decryption for AesOperation {
             /* This is the only, non-fatal error */
             return Err(error::Error::buf_too_small(outlen));
         }
+
+        let mut copy = SecVec::new();
+        let cipher = match self.mech {
+            /* the data held back in the auxiliary buffer is written before
+             * the rest of the input is read */
+            CKM_AES_ECB | CKM_AES_CBC | CKM_AES_GCM
+                if self.buffer.len() > 0 =>
+            {
+                input_apart_from(cipher, plain, &mut copy)
+            }
+            /* OpenSSL may also hold back a block from a previous update */
+            CKM_AES_CBC_PAD if self.state == OpIntState::Updated => {
+                input_apart_from(cipher, plain, &mut copy)
+            }
+            _ => cipher,
+        };
 
         self.state = OpIntState::Updated;
 

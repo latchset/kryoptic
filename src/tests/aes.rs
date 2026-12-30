@@ -5926,6 +5926,88 @@ fn test_aes_cbc_pad_multipart_decrypt_short_first_part() {
     testtokn.finalize();
 }
 
+/// The input and the output of an update may be the same location
+#[test]
+#[parallel]
+fn test_aes_update_in_place() {
+    let mut testtokn = TestToken::initialized("test_aes_update_in_place", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let handle = ret_or_panic!(generate_key(
+        session,
+        CKM_AES_KEY_GEN,
+        std::ptr::null_mut(),
+        0,
+        &[(CKA_VALUE_LEN, 32),],
+        &[],
+        &[(CKA_TOKEN, false), (CKA_ENCRYPT, true), (CKA_DECRYPT, true),],
+    ));
+
+    let iv = [0x55u8; 16];
+    let ctr = CK_AES_CTR_PARAMS {
+        ulCounterBits: 128,
+        cb: iv,
+    };
+    let gcm = CK_GCM_PARAMS {
+        pIv: iv.as_ptr() as *mut CK_BYTE,
+        ulIvLen: 12,
+        ulIvBits: 96,
+        pAAD: std::ptr::null_mut(),
+        ulAADLen: 0,
+        ulTagBits: 128,
+    };
+    let ccm = CK_CCM_PARAMS {
+        ulDataLen: 83,
+        pNonce: iv.as_ptr() as *mut CK_BYTE,
+        ulNonceLen: 12,
+        pAAD: std::ptr::null_mut(),
+        ulAADLen: 0,
+        ulMACLen: 16,
+    };
+
+    for (mech, param, param_len, size) in [
+        (CKM_AES_ECB, std::ptr::null_mut(), 0, 80),
+        (CKM_AES_CBC, void_ptr!(iv.as_ptr()), sizeof!([u8; 16]), 80),
+        (
+            CKM_AES_CBC_PAD,
+            void_ptr!(iv.as_ptr()),
+            sizeof!([u8; 16]),
+            83,
+        ),
+        (CKM_AES_CTR, void_ptr!(&ctr), sizeof!(CK_AES_CTR_PARAMS), 83),
+        (CKM_AES_GCM, void_ptr!(&gcm), sizeof!(CK_GCM_PARAMS), 83),
+        (CKM_AES_CCM, void_ptr!(&ccm), sizeof!(CK_CCM_PARAMS), 83),
+    ] {
+        let mut mechanism = CK_MECHANISM {
+            mechanism: mech,
+            pParameter: param,
+            ulParameterLen: param_len,
+        };
+        let plaintext: Vec<u8> = (0..size).map(|i| (i * 7 + 3) as u8).collect();
+        let ciphertext =
+            ret_or_panic!(encrypt(session, handle, &plaintext, &mechanism));
+
+        for parts in [&[5usize, 19, 1, 31][..], &[16, 32][..], &[128][..]] {
+            let ret = fn_encrypt_init(session, &mut mechanism, handle);
+            assert_eq!(ret, CKR_OK);
+            let mut enc =
+                update_in_place(session, fn_encrypt_update, &plaintext, parts);
+            enc.extend(ret_or_panic!(encrypt_final(session)));
+            assert_eq!(enc, ciphertext, "{} {:?}", mech, parts);
+
+            let ret = fn_decrypt_init(session, &mut mechanism, handle);
+            assert_eq!(ret, CKR_OK);
+            let mut dec =
+                update_in_place(session, fn_decrypt_update, &ciphertext, parts);
+            dec.extend(ret_or_panic!(decrypt_final(session)));
+            assert_eq!(dec, plaintext, "{} {:?}", mech, parts);
+        }
+    }
+
+    testtokn.finalize();
+}
+
 #[test]
 #[parallel]
 fn test_aes_ccm_multipart_decrypt_length_query() {
