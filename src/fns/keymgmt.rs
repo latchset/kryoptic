@@ -82,7 +82,7 @@ fn generate_key(
         Err(e) => return Err(e)?,
     };
 
-    let kh = token.insert_object(s_handle, key)?;
+    let kh = token.insert_object(s_handle, session.get_session_info(), key)?;
     unsafe {
         std::ptr::write_unaligned(key_handle as *mut _, kh);
     }
@@ -187,8 +187,16 @@ fn generate_key_pair(
                 );
                 session.set_fips_indicator(approved);
             }
-            let pubh = token.insert_object(s_handle, pubkey)?;
-            match token.insert_object(s_handle, privkey) {
+            let pubh = token.insert_object(
+                s_handle,
+                session.get_session_info(),
+                pubkey,
+            )?;
+            match token.insert_object(
+                s_handle,
+                session.get_session_info(),
+                privkey,
+            ) {
                 Ok(privh) => {
                     unsafe {
                         std::ptr::write_unaligned(public_key as *mut _, pubh);
@@ -462,7 +470,11 @@ fn unwrap_key(
                 Some(&key),
                 Some(&mut obj),
             ));
-            let kh = token.insert_object(s_handle, obj)?;
+            let kh = token.insert_object(
+                s_handle,
+                session.get_session_info(),
+                obj,
+            )?;
             unsafe {
                 std::ptr::write_unaligned(key_handle as *mut _, kh);
             }
@@ -540,7 +552,8 @@ fn derive_key(
     }
 
     let rstate = STATE.rlock()?;
-    let session = rstate.get_session(s_handle)?;
+    #[allow(unused_mut)]
+    let mut session = rstate.get_session(s_handle)?;
 
     let mechanism = CK_MECHANISM::from_ptr(mechptr);
     let cnt =
@@ -661,10 +674,10 @@ fn derive_key(
         /* must drop here or we deadlock trying to re-acquire for writing */
         drop(session);
 
-        let mut session = rstate.get_session_mut(s_handle)?;
+        let mut wsess = rstate.get_session_mut(s_handle)?;
         /* ensure we reset the fips indicator which may be left dirty by
          * a previous operation */
-        session.reset_fips_indicator();
+        wsess.reset_fips_indicator();
 
         /* op approval, may still change later */
         let mut approval = match operation.fips_approved() {
@@ -684,7 +697,9 @@ fn derive_key(
                 }
             }
         }
-        session.set_fips_indicator(approval);
+        wsess.set_fips_indicator(approval);
+        drop(wsess);
+        session = rstate.get_session(s_handle)?;
     }
 
     match mechanism.mechanism {
@@ -726,7 +741,11 @@ fn derive_key(
             };
             let mut iter_result = result.into_iter();
             while let Some(obj) = iter_result.next() {
-                dh.handles.push(dh.token.insert_object(s_handle, obj)?);
+                dh.handles.push(dh.token.insert_object(
+                    s_handle,
+                    session.get_session_info(),
+                    obj,
+                )?);
             }
             for i in 0..dh.handles.len() {
                 let ptr: CK_OBJECT_HANDLE_PTR =
@@ -758,7 +777,11 @@ fn derive_key(
             };
             let mut iter_result = result.into_iter();
             while let Some(obj) = iter_result.next() {
-                dh.handles.push(dh.token.insert_object(s_handle, obj)?);
+                dh.handles.push(dh.token.insert_object(
+                    s_handle,
+                    session.get_session_info(),
+                    obj,
+                )?);
             }
             if dh.handles.len() == 4 {
                 unsafe {
@@ -791,7 +814,11 @@ fn derive_key(
             if result.len() != 1 {
                 return Err(CKR_GENERAL_ERROR)?;
             }
-            let kh = token.insert_object(s_handle, result.remove(0))?;
+            let kh = token.insert_object(
+                s_handle,
+                session.get_session_info(),
+                result.remove(0),
+            )?;
             unsafe {
                 std::ptr::write_unaligned(key_handle, kh);
             }
@@ -852,7 +879,8 @@ fn encapsulate_key(
     }
 
     let rstate = STATE.rlock()?;
-    let session = rstate.get_session(s_handle)?;
+    #[allow(unused_mut)]
+    let mut session = rstate.get_session(s_handle)?;
 
     let mechanism = CK_MECHANISM::from_ptr(mechptr);
     let cnt =
@@ -930,23 +958,27 @@ fn encapsulate_key(
         /* must drop here or we deadlock trying to re-acquire for writing */
         drop(session);
 
-        let mut session = rstate.get_session_mut(s_handle)?;
+        let mut wsess = rstate.get_session_mut(s_handle)?;
         /* ensure we reset the fips indicator which may be left dirty by
          * a previous operation */
-        session.reset_fips_indicator();
+        wsess.reset_fips_indicator();
 
-        session.set_fips_indicator(fips::indicators::is_approved(
+        wsess.set_fips_indicator(fips::indicators::is_approved(
             mechanism.mechanism,
             CKF_ENCAPSULATE,
             Some(&key),
             Some(&mut obj),
         ));
+        drop(wsess);
+        session = rstate.get_session(s_handle)?;
     }
     let retlen = CK_ULONG::try_from(outlen).map_err(|_| CKR_GENERAL_ERROR)?;
 
-    let kh = rstate
-        .get_token_from_slot_mut(slot_id)?
-        .insert_object(s_handle, obj)?;
+    let kh = rstate.get_token_from_slot_mut(slot_id)?.insert_object(
+        s_handle,
+        session.get_session_info(),
+        obj,
+    )?;
     unsafe {
         std::ptr::write_unaligned(key_handle, kh);
         std::ptr::write_unaligned(encrypted_part_len, retlen);
@@ -1011,7 +1043,8 @@ fn decapsulate_key(
     }
 
     let rstate = STATE.rlock()?;
-    let session = rstate.get_session(s_handle)?;
+    #[allow(unused_mut)]
+    let mut session = rstate.get_session(s_handle)?;
 
     let mechanism = CK_MECHANISM::from_ptr(mechptr);
     let cnt =
@@ -1071,22 +1104,26 @@ fn decapsulate_key(
         /* must drop here or we deadlock trying to re-acquire for writing */
         drop(session);
 
-        let mut session = rstate.get_session_mut(s_handle)?;
+        let mut wsess = rstate.get_session_mut(s_handle)?;
         /* ensure we reset the fips indicator which may be left dirty by
          * a previous operation */
-        session.reset_fips_indicator();
+        wsess.reset_fips_indicator();
 
-        session.set_fips_indicator(fips::indicators::is_approved(
+        wsess.set_fips_indicator(fips::indicators::is_approved(
             mechanism.mechanism,
             CKF_DECAPSULATE,
             Some(&key),
             Some(&mut obj),
         ));
+        drop(wsess);
+        session = rstate.get_session(s_handle)?;
     }
 
-    let kh = rstate
-        .get_token_from_slot_mut(slot_id)?
-        .insert_object(s_handle, obj)?;
+    let kh = rstate.get_token_from_slot_mut(slot_id)?.insert_object(
+        s_handle,
+        session.get_session_info(),
+        obj,
+    )?;
     unsafe {
         std::ptr::write_unaligned(key_handle, kh);
     }
