@@ -53,7 +53,8 @@ fn create_object(
 
     let mut token = rstate.get_token_from_slot_mut(slot_id)?;
 
-    let key_handle = token.create_object(s_handle, &tmpl)?;
+    let key_handle =
+        token.create_object(s_handle, session.get_session_info(), &tmpl)?;
 
     #[cfg(feature = "fips")]
     {
@@ -141,7 +142,12 @@ fn copy_object(
     let mut token = rstate.get_token_from_slot_mut(slot_id)?;
 
     /* TODO: return CKR_ACTION_PROHIBITED instead of CKR_USER_NOT_LOGGED_IN ? */
-    let oh = token.copy_object(s_handle, o_handle, &tmpl)?;
+    let oh = token.copy_object(
+        s_handle,
+        session.get_session_info(),
+        o_handle,
+        &tmpl,
+    )?;
 
     unsafe {
         std::ptr::write_unaligned(ph_new_object, oh);
@@ -191,7 +197,7 @@ fn destroy_object(
     let obj = token.get_object_by_handle(o_handle)?;
     if obj.is_token() {
         if !session.is_writable() {
-            return Err(CKR_ACTION_PROHIBITED)?;
+            return Err(CKR_SESSION_READ_ONLY)?;
         }
         /* The specification allows to destroy public objects without login,
          * but we do not allow any changes of the token without it. The
