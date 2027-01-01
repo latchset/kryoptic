@@ -126,6 +126,14 @@ pub(crate) trait KeyFactory: ObjectFactory {
         let mut obj =
             self.internal_key_create(template, unacceptable, required)?;
 
+        /* CKA_ALWAYS_AUTHENTICATE may only be true with CKA_PRIVATE true */
+        if obj.get_class() == CKO_PRIVATE_KEY
+            && obj.always_auth()
+            && !obj.is_private()
+        {
+            return Err(CKR_TEMPLATE_INCONSISTENT)?;
+        }
+
         let (local, gen_mech) = match origin {
             KeyOrigin::Generate(m) => (true, m),
             KeyOrigin::Derive(m, _, _) => (false, m),
@@ -335,8 +343,9 @@ pub(crate) trait PrivKeyFactory: KeyFactory {
             CKA_UNWRAP_TEMPLATE; OAFlags::empty(); Attribute::from_template_bytes;
             val Vec::new()));
         attrs.push(attr_element!(
-            CKA_ALWAYS_AUTHENTICATE; OAFlags::Defval; Attribute::from_bool;
-            val false));
+            CKA_ALWAYS_AUTHENTICATE;
+            OAFlags::Defval | OAFlags::Unchangeable;
+            Attribute::from_bool; val false));
         attrs.push(attr_element!(
             CKA_PUBLIC_KEY_INFO; OAFlags::empty(); Attribute::from_bytes;
             val Vec::new()));

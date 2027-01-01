@@ -619,6 +619,75 @@ fn test_ec_keys() {
         ],
     ));
 
+    /* CKA_ALWAYS_AUTHENTICATE cannot be cleared, neither directly
+     * nor through a copy, and a copy cannot make the key public
+     * while it is set */
+    let template =
+        make_attr_template(&[], &[], &[(CKA_ALWAYS_AUTHENTICATE, false)]);
+    let ret = fn_set_attribute_value(
+        session,
+        prikey,
+        template.as_ptr() as *mut _,
+        template.len() as CK_ULONG,
+    );
+    assert_eq!(ret, CKR_ATTRIBUTE_READ_ONLY);
+
+    let mut copied = CK_INVALID_HANDLE;
+    let ret = fn_copy_object(
+        session,
+        prikey,
+        template.as_ptr() as *mut _,
+        template.len() as CK_ULONG,
+        &mut copied,
+    );
+    assert_eq!(ret, CKR_ATTRIBUTE_READ_ONLY);
+    assert_eq!(copied, CK_INVALID_HANDLE);
+
+    let template = make_attr_template(&[], &[], &[(CKA_PRIVATE, false)]);
+    let ret = fn_copy_object(
+        session,
+        prikey,
+        template.as_ptr() as *mut _,
+        template.len() as CK_ULONG,
+        &mut copied,
+    );
+    assert_eq!(ret, CKR_TEMPLATE_INCONSISTENT);
+    assert_eq!(copied, CK_INVALID_HANDLE);
+
+    /* generating a public always-authenticate key is refused too */
+    let pub_template = make_attr_template(
+        &[(CKA_CLASS, CKO_PUBLIC_KEY), (CKA_KEY_TYPE, CKK_EC)],
+        &[(CKA_EC_PARAMS, ec_params.as_slice())],
+        &[(CKA_VERIFY, true)],
+    );
+    let pri_template = make_attr_template(
+        &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_EC)],
+        &[],
+        &[
+            (CKA_PRIVATE, false),
+            (CKA_SIGN, true),
+            (CKA_ALWAYS_AUTHENTICATE, true),
+        ],
+    );
+    let mut mechanism = CK_MECHANISM {
+        mechanism: CKM_EC_KEY_PAIR_GEN,
+        pParameter: std::ptr::null_mut(),
+        ulParameterLen: 0,
+    };
+    let mut pubkey = CK_INVALID_HANDLE;
+    let mut prikey2 = CK_INVALID_HANDLE;
+    let ret = fn_generate_key_pair(
+        session,
+        &mut mechanism,
+        pub_template.as_ptr() as CK_ATTRIBUTE_PTR,
+        pub_template.len() as CK_ULONG,
+        pri_template.as_ptr() as CK_ATTRIBUTE_PTR,
+        pri_template.len() as CK_ULONG,
+        &mut pubkey,
+        &mut prikey2,
+    );
+    assert_eq!(ret, CKR_TEMPLATE_INCONSISTENT);
+
     let data = "plaintext";
 
     /* attempt context specific login w/o op should fail */
