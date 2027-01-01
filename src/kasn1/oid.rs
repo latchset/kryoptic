@@ -24,6 +24,13 @@ pub const KKDF1_OID: asn1::ObjectIdentifier =
 pub const KKBPS1_OID: asn1::ObjectIdentifier =
     asn1::oid!(1, 3, 6, 1, 4, 1, 2312, 20, 2, 1);
 
+// SHAKE OIDs (NIST CSOR hashAlgs 11 and 12), used in the
+// Hash-ML-DSA/Hash-SLH-DSA M' encoding
+pub const SHAKE128_OID: asn1::ObjectIdentifier =
+    asn1::oid!(2, 16, 840, 1, 101, 3, 4, 2, 11);
+pub const SHAKE256_OID: asn1::ObjectIdentifier =
+    asn1::oid!(2, 16, 840, 1, 101, 3, 4, 2, 12);
+
 // ML-DSA OIDs from https://csrc.nist.gov/projects/computer-security-objects-register/algorithm-registration#DSA
 pub const MLDSA44_OID: asn1::ObjectIdentifier =
     asn1::oid!(2, 16, 840, 1, 101, 3, 4, 3, 17);

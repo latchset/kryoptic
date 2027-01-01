@@ -82,7 +82,7 @@ fn slhdsa_mech_info(
     )
 }
 
-const SLHDSA_MECHS_LEN: usize = 11;
+const SLHDSA_MECHS_LEN: usize = 13;
 /// Object that holds Mechanisms for SLH-DSA
 static SLHDSA_MECHS: LazyLock<[Box<dyn Mechanism>; SLHDSA_MECHS_LEN]> =
     LazyLock::new(|| {
@@ -144,9 +144,18 @@ static SLHDSA_MECHS: LazyLock<[Box<dyn Mechanism>; SLHDSA_MECHS_LEN]> =
                     CKF_SIGN | CKF_VERIFY,
                 ),
             }),
-            // TODO SHAKE variants
-            // CKM_HASH_SLH_DSA_SHAKE128,
-            // CKM_HASH_SLH_DSA_SHAKE256,
+            Box::new(SlhDsaMechanism {
+                minfo: slhdsa_mech_info(
+                    CKM_HASH_SLH_DSA_SHAKE128,
+                    CKF_SIGN | CKF_VERIFY,
+                ),
+            }),
+            Box::new(SlhDsaMechanism {
+                minfo: slhdsa_mech_info(
+                    CKM_HASH_SLH_DSA_SHAKE256,
+                    CKF_SIGN | CKF_VERIFY,
+                ),
+            }),
             Box::new(SlhDsaMechanism {
                 minfo: slhdsa_mech_info(
                     CKM_SLH_DSA_KEY_PAIR_GEN,

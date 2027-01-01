@@ -170,6 +170,8 @@ pub fn mech_type_to_digest_alg(mech: CK_MECHANISM_TYPE) -> Result<DigestAlg> {
         CKM_SHA512_256_HMAC | CKM_SHA512_256_HMAC_GENERAL | CKM_SHA512_256 => {
             DigestAlg::Sha2_512_256
         }
+        CKM_SHAKE_128 => DigestAlg::Shake128,
+        CKM_SHAKE_256 => DigestAlg::Shake256,
         _ => return Err(CKR_MECHANISM_INVALID)?,
     })
 }

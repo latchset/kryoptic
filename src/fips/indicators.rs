@@ -833,6 +833,18 @@ const FIPS_CHECKS: FipsChecks = FipsChecks {
             restrictions: [restrict!(), restrict!()],
             genflags: 0,
         },
+        FipsMechanism {
+            mechanism: CKM_SHAKE_128,
+            operations: CKF_DIGEST,
+            restrictions: [restrict!(), restrict!()],
+            genflags: 0,
+        },
+        FipsMechanism {
+            mechanism: CKM_SHAKE_256,
+            operations: CKF_DIGEST,
+            restrictions: [restrict!(), restrict!()],
+            genflags: 0,
+        },
         /* HMAC */
         FipsMechanism {
             mechanism: CKM_SHA224_HMAC,
@@ -1396,6 +1408,18 @@ const FIPS_CHECKS: FipsChecks = FipsChecks {
         },
         FipsMechanism {
             mechanism: CKM_HASH_ML_DSA_SHA3_512,
+            operations: CKF_SIGN | CKF_VERIFY,
+            restrictions: [restrict!(CKK_ML_DSA), restrict!()],
+            genflags: 0,
+        },
+        FipsMechanism {
+            mechanism: CKM_HASH_ML_DSA_SHAKE128,
+            operations: CKF_SIGN | CKF_VERIFY,
+            restrictions: [restrict!(CKK_ML_DSA), restrict!()],
+            genflags: 0,
+        },
+        FipsMechanism {
+            mechanism: CKM_HASH_ML_DSA_SHAKE256,
             operations: CKF_SIGN | CKF_VERIFY,
             restrictions: [restrict!(CKK_ML_DSA), restrict!()],
             genflags: 0,

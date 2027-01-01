@@ -1353,3 +1353,49 @@ fn test_mldsa_invalid_private_key_import() {
 
     testtokn.finalize();
 }
+
+#[test]
+#[parallel]
+fn test_hash_mldsa_shake() {
+    let mut testtokn = TestToken::initialized("test_hash_mldsa_shake", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let (pub_handle, priv_handle) = ret_or_panic!(generate_key_pair(
+        session,
+        CKM_ML_DSA_KEY_PAIR_GEN,
+        &[(CKA_PARAMETER_SET, CKP_ML_DSA_44)],
+        &[],
+        &[(CKA_VERIFY, true)],
+        &[],
+        &[],
+        &[(CKA_SIGN, true)],
+    ));
+
+    let msg = b"Hash-ML-DSA with SHAKE pre-hash";
+    for mech in [CKM_HASH_ML_DSA_SHAKE128, CKM_HASH_ML_DSA_SHAKE256] {
+        let mechanism = CK_MECHANISM {
+            mechanism: mech,
+            pParameter: std::ptr::null_mut(),
+            ulParameterLen: 0,
+        };
+        let signature = ret_or_panic!(sig_gen(
+            session,
+            priv_handle,
+            msg.as_slice(),
+            &mechanism
+        ));
+        assert_eq!(
+            sig_verify(
+                session,
+                pub_handle,
+                msg.as_slice(),
+                signature.as_slice(),
+                &mechanism,
+            ),
+            CKR_OK
+        );
+    }
+
+    testtokn.finalize();
+}

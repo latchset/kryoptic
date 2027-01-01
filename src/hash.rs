@@ -39,6 +39,29 @@ pub const HASH_LEN_SHA512_224: usize = 28;
 pub const HASH_BLOCK_SHA512_224: usize = 128;
 pub const HASH_LEN_SHA512_256: usize = 32;
 pub const HASH_BLOCK_SHA512_256: usize = 128;
+/// Default SHAKE128 output length.  SHAKE is an XOF, so this is only
+/// the length used when the caller does not request one via
+/// CK_SHAKE_PARAMS: 32 bytes, matching the Hash-ML-DSA table in
+/// PKCS#11 3.2 (SHAKE128, 256 bits) and RFC 8702 (CMS).  OpenSSL's
+/// own default (16 bytes, the security strength) is not used.
+pub const HASH_LEN_SHAKE128: usize = 32;
+/// Rate of SHAKE128 in bytes (FIPS 202).
+pub const HASH_BLOCK_SHAKE128: usize = 168;
+/// Default SHAKE256 output length: 64 bytes, matching the
+/// Hash-ML-DSA table in PKCS#11 3.2 (SHAKE256, 512 bits) and
+/// RFC 8702.  See HASH_LEN_SHAKE128.
+pub const HASH_LEN_SHAKE256: usize = 64;
+/// Rate of SHAKE256 in bytes (FIPS 202).
+pub const HASH_BLOCK_SHAKE256: usize = 136;
+/// Maximum SHAKE output length accepted for digest and key
+/// derivation, matching the limit other tokens document for
+/// CK_SHAKE_PARAMS (e.g. Thales Luna: ulOutputLen <= 2048).
+pub const MAX_SHAKE_OUTPUT_LEN: usize = 2048;
+
+/// Returns true for the SHAKE XOF digest mechanisms
+pub fn is_shake(hash: CK_MECHANISM_TYPE) -> bool {
+    hash == CKM_SHAKE_128 || hash == CKM_SHAKE_256
+}
 
 /// The Hash Based Operation object
 ///
@@ -188,7 +211,7 @@ pub static HASH_MECH_SET: [HashBasedOp; HASH_MECH_SET_LEN] = [
 ];
 
 /// Object that holds Mechanisms for Hash
-static HASH_MECHS: LazyLock<[Box<dyn Mechanism>; HASH_MECH_SET_LEN * 2]> =
+static HASH_MECHS: LazyLock<[Box<dyn Mechanism>; HASH_MECH_SET_LEN * 2 + 4]> =
     LazyLock::new(|| {
         [
             #[cfg(not(feature = "no_sha1"))]
@@ -413,6 +436,51 @@ static HASH_MECHS: LazyLock<[Box<dyn Mechanism>; HASH_MECH_SET_LEN * 2]> =
                     None,
                 ),
             }),
+            /* SHAKE has no HMAC/key-gen variants, so it is not part
+             * of HASH_MECH_SET (which drives those); only the digest
+             * and key-derivation mechanisms exist.  As an XOF the
+             * derivation output is not capped at the default hash
+             * length. */
+            Box::new(HashMechanism {
+                minfo: MechanismInfo::new(
+                    CKM_SHAKE_128,
+                    0,
+                    0,
+                    CKF_DIGEST,
+                    KeySizeKind::Unused,
+                    None,
+                ),
+            }),
+            Box::new(HashMechanism {
+                minfo: MechanismInfo::new(
+                    CKM_SHAKE_128_KEY_DERIVATION,
+                    1,
+                    MAX_SHAKE_OUTPUT_LEN,
+                    CKF_DERIVE,
+                    KeySizeKind::Bytes,
+                    None,
+                ),
+            }),
+            Box::new(HashMechanism {
+                minfo: MechanismInfo::new(
+                    CKM_SHAKE_256,
+                    0,
+                    0,
+                    CKF_DIGEST,
+                    KeySizeKind::Unused,
+                    None,
+                ),
+            }),
+            Box::new(HashMechanism {
+                minfo: MechanismInfo::new(
+                    CKM_SHAKE_256_KEY_DERIVATION,
+                    1,
+                    MAX_SHAKE_OUTPUT_LEN,
+                    CKF_DERIVE,
+                    KeySizeKind::Bytes,
+                    None,
+                ),
+            }),
         ]
     });
 
@@ -429,6 +497,9 @@ pub fn register(mechs: &mut Mechanisms, _: &mut ObjectFactories) {
 /// Used only by sshkdf
 #[cfg(feature = "sshkdf")]
 pub fn is_valid_hash(hash: CK_MECHANISM_TYPE) -> bool {
+    if is_shake(hash) {
+        return true;
+    }
     for hs in &HASH_MECH_SET {
         if hs.hash == hash {
             return true;
@@ -442,6 +513,13 @@ pub fn is_valid_hash(hash: CK_MECHANISM_TYPE) -> bool {
 /// If the mechanism is not a valid hash INVALID_HASH_SIZE is
 /// returned instead
 pub fn hash_size(hash: CK_MECHANISM_TYPE) -> usize {
+    /* For SHAKE this is the default output length (see
+     * HASH_LEN_SHAKE128); callers may request another length. */
+    match hash {
+        CKM_SHAKE_128 => return HASH_LEN_SHAKE128,
+        CKM_SHAKE_256 => return HASH_LEN_SHAKE256,
+        _ => (),
+    }
     for hs in &HASH_MECH_SET {
         if hs.hash == hash {
             return hs.hash_size;
@@ -452,6 +530,11 @@ pub fn hash_size(hash: CK_MECHANISM_TYPE) -> usize {
 
 /// Returns the internal block size for the specified mechanism
 pub fn block_size(hash: CK_MECHANISM_TYPE) -> usize {
+    match hash {
+        CKM_SHAKE_128 => return HASH_BLOCK_SHAKE128,
+        CKM_SHAKE_256 => return HASH_BLOCK_SHAKE256,
+        _ => (),
+    }
     for hs in &HASH_MECH_SET {
         if hs.hash == hash {
             return hs.block_size;
@@ -477,6 +560,28 @@ impl Mechanism for HashMechanism {
         if self.info().flags & CKF_DIGEST != CKF_DIGEST {
             return Err(CKR_MECHANISM_INVALID)?;
         }
+        if is_shake(mech.mechanism) {
+            /* CK_SHAKE_PARAMS is optional: without it the default
+             * output length for the mechanism is used. */
+            let outlen = if mech.pParameter.is_null() {
+                if mech.ulParameterLen != 0 {
+                    return Err(CKR_MECHANISM_PARAM_INVALID)?;
+                }
+                None
+            } else {
+                let params = mech.get_parameters::<CK_SHAKE_PARAMS>()?;
+                let len = usize::try_from(params.ulOutputLen)
+                    .map_err(|_| CKR_MECHANISM_PARAM_INVALID)?;
+                if len == 0 || len > MAX_SHAKE_OUTPUT_LEN {
+                    return Err(CKR_MECHANISM_PARAM_INVALID)?;
+                }
+                Some(len)
+            };
+            return Ok(Box::new(HashOperation::new_with_len(
+                mech.mechanism,
+                outlen,
+            )?));
+        }
         Ok(Box::new(HashOperation::new(mech.mechanism)?))
     }
 
@@ -497,6 +602,14 @@ impl Mechanism for HashMechanism {
             return Err(CKR_MECHANISM_INVALID)?;
         }
 
+        let shake = match mech.mechanism {
+            CKM_SHAKE_128_KEY_DERIVATION => Some(CKM_SHAKE_128),
+            CKM_SHAKE_256_KEY_DERIVATION => Some(CKM_SHAKE_256),
+            _ => None,
+        };
+        if let Some(hash) = shake {
+            return Ok(Box::new(HashKDFOperation::new(mech.mechanism, hash)?));
+        }
         for hs in &HASH_MECH_SET {
             if hs.key_derive == mech.mechanism {
                 return Ok(Box::new(HashKDFOperation::new(
@@ -564,8 +677,14 @@ impl Derive for HashKDFOperation {
             CKA_DERIVE,
         )?;
 
-        let mut op = HashOperation::new(self.prf)?;
         let hashsize = hash_size(self.prf);
+        /* SHAKE is an XOF: the derived key may be longer than the
+         * default hash length, up to MAX_SHAKE_OUTPUT_LEN. */
+        let maxsize = if is_shake(self.prf) {
+            MAX_SHAKE_OUTPUT_LEN
+        } else {
+            hashsize
+        };
         let mut keysize = CK_ULONG::try_from(hashsize)?;
 
         let mut tmpl = CkAttrs::from(template);
@@ -583,7 +702,7 @@ impl Derive for HashKDFOperation {
         match tmpl.as_slice().iter().find(|a| a.type_ == CKA_VALUE_LEN) {
             Some(a) => {
                 let size = a.to_ulong()?;
-                if size > keysize {
+                if size > CK_ULONG::try_from(maxsize)? {
                     return Err(CKR_TEMPLATE_INCONSISTENT)?;
                 }
                 keysize = size;
@@ -595,14 +714,14 @@ impl Derive for HashKDFOperation {
                         .recommend_key_size(hashsize)?,
                 )?;
                 /* the key type may require more than the hash provides */
-                if size > keysize {
+                if size > CK_ULONG::try_from(maxsize)? {
                     return Err(CKR_TEMPLATE_INCONSISTENT)?;
                 }
                 keysize = size;
                 tmpl.add_ulong(CKA_VALUE_LEN, &keysize);
             }
         }
-        if keysize > hashsize as CK_ULONG {
+        if keysize > maxsize as CK_ULONG {
             return Err(CKR_TEMPLATE_INCONSISTENT)?;
         }
 
@@ -611,7 +730,11 @@ impl Derive for HashKDFOperation {
             KeyOrigin::Derive(self.mech, key, DerivePolicy::Independent),
         )?;
 
-        let mut dkm = SecVec::sized(hashsize);
+        let mut op = HashOperation::new_with_len(
+            self.prf,
+            Some(usize::try_from(keysize)?),
+        )?;
+        let mut dkm = SecVec::sized(usize::try_from(keysize)?);
         op.digest(key.get_attr_as_bytes(CKA_VALUE)?.as_slice(), &mut dkm)?;
 
         dkm.reduce(usize::try_from(keysize)?)?;
