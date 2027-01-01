@@ -15,7 +15,7 @@ use crate::mechanism::{
 use crate::misc::{bytes_to_slice, bytes_to_slice_mut};
 use crate::object::Object;
 use crate::pkcs11::*;
-use crate::STATE;
+use crate::{report_reqsize, STATE};
 
 #[inline(always)]
 fn open_session(
@@ -186,7 +186,8 @@ fn get_operation_state(
     let state: &mut [u8] = bytes_to_slice_mut(operation_state, state_len)?;
     let slot_id = session.get_slot_id();
     let token = rstate.get_token_from_slot(slot_id)?;
-    let outlen = session.state_save(token.get_mechanisms(), state)?;
+    let res = session.state_save(token.get_mechanisms(), state);
+    let outlen = report_reqsize(res, pul_operation_state_len)?;
     unsafe {
         std::ptr::write_unaligned(
             pul_operation_state_len,

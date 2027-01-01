@@ -494,3 +494,64 @@ fn test_hashes_digest_save_restore() {
 
     testtokn.finalize();
 }
+
+#[test]
+#[parallel]
+fn test_get_operation_state_buffer_too_small_reports_required_len() {
+    let mut testtokn = TestToken::initialized(
+        "test_get_operation_state_buffer_too_small",
+        None,
+    );
+    let session = testtokn.get_session(false);
+
+    let mut mechanism = CK_MECHANISM {
+        mechanism: CKM_SHA256,
+        pParameter: std::ptr::null_mut(),
+        ulParameterLen: 0,
+    };
+    let ret = fn_digest_init(session, &mut mechanism);
+    assert_eq!(ret, CKR_OK);
+
+    let mut data = b"some data for hashing".to_vec();
+    let ret =
+        fn_digest_update(session, data.as_mut_ptr(), data.len() as CK_ULONG);
+    assert_eq!(ret, CKR_OK);
+
+    /* Skip where the backend cannot save digest state at all */
+    let mut state_len: CK_ULONG = 0;
+    let ret =
+        fn_get_operation_state(session, std::ptr::null_mut(), &mut state_len);
+    #[cfg(not(feature = "ossl400"))]
+    if ret == CKR_STATE_UNSAVEABLE {
+        _ = fn_digest_init(session, std::ptr::null_mut());
+        testtokn.finalize();
+        return;
+    }
+    assert_eq!(ret, CKR_OK);
+    assert!(state_len > 1);
+
+    /* A too-small buffer must report the exact required length */
+    let mut state = vec![0u8; 1];
+    let mut short_len: CK_ULONG = 1;
+    let ret =
+        fn_get_operation_state(session, state.as_mut_ptr(), &mut short_len);
+    assert_eq!(ret, CKR_BUFFER_TOO_SMALL);
+    assert!(short_len > 1);
+
+    /* Retrying with the reported length succeeds and writes that
+     * many bytes, and the digest operation is still active */
+    let mut state = vec![0u8; short_len as usize];
+    let mut retry_len = short_len;
+    let ret =
+        fn_get_operation_state(session, state.as_mut_ptr(), &mut retry_len);
+    assert_eq!(ret, CKR_OK);
+    assert_eq!(retry_len, short_len);
+
+    let mut hash = vec![0u8; 32];
+    let mut hash_len = hash.len() as CK_ULONG;
+    let ret = fn_digest_final(session, hash.as_mut_ptr(), &mut hash_len);
+    assert_eq!(ret, CKR_OK);
+    assert_eq!(hash_len, 32);
+
+    testtokn.finalize();
+}
