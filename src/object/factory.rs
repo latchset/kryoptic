@@ -448,6 +448,11 @@ pub(crate) trait ObjectFactory: Debug + Send + Sync {
             let _ = obj.set_attr(Attribute::from_ck_attr(ck_attr)?)?;
         }
 
+        /* CKA_ALWAYS_AUTHENTICATE may only be true with CKA_PRIVATE true */
+        if obj.always_auth() && !obj.is_private() {
+            return Err(CKR_TEMPLATE_INCONSISTENT)?;
+        }
+
         /* special attrs handling */
         match obj.get_attr_as_bool(CKA_EXTRACTABLE) {
             Ok(e) => {
