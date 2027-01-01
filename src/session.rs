@@ -9,7 +9,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::LazyLock;
 
 use crate::encryption;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::kasn1::*;
 use crate::mechanism::*;
 use crate::object::Object;
@@ -778,7 +778,7 @@ impl Session {
         match asn1::write_single(&pdata) {
             Ok(der) => {
                 if der.len() > state.len() {
-                    Err(CKR_GENERAL_ERROR)?
+                    Err(Error::buf_too_small(der.len()))?
                 } else {
                     state[..der.len()].clone_from_slice(der.as_slice());
                     Ok(der.len())
