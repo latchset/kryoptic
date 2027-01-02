@@ -10,13 +10,14 @@ use std::borrow::Cow;
 use crate::error::{Error, Result};
 use crate::mechanism::{Derive, MechOperation, Mechanisms};
 use crate::misc::{bytes_to_vec, common_derive_key_object, SecVec};
-use crate::object::{Object, ObjectFactories};
-use crate::ossl::common::{osslctx, privkey_from_object};
+use crate::object::{Object, ObjectFactories, ObjectFactory};
+use crate::ossl::common::{osslctx, privkey_from_object, pubkey_from_object};
 use crate::pkcs11::*;
 use crate::session::OpIntState;
 
 use ossl::derive::{EcdhDerive, OneStepKdfDerive, X963KdfDerive};
 use ossl::digest::DigestAlg;
+use ossl::pkey::{EvpPkey, PkeyData};
 use ossl::ErrorKind;
 
 /// Maps a PKCS#11 EC KDF type (`CK_EC_KDF_TYPE`) to the corresponding
@@ -55,6 +56,238 @@ fn kdf_type_is_x963(mech: CK_EC_KDF_TYPE) -> Result<bool> {
     })
 }
 
+/// Validates the shared-data rules of CK_ECDH1_DERIVE_PARAMS and
+/// extracts the optional shared data. The public-data rules differ
+/// between C_DeriveKey (peer point required) and the encapsulation
+/// functions (peer point must be absent), so callers check those.
+fn shared_data_from_params(
+    params: &CK_ECDH1_DERIVE_PARAMS,
+) -> Result<Option<Vec<u8>>> {
+    if params.kdf == CKD_NULL
+        && (!params.pSharedData.is_null() || params.ulSharedDataLen != 0)
+    {
+        return Err(CKR_MECHANISM_PARAM_INVALID)?;
+    }
+    if params.kdf != CKD_NULL {
+        /* Reject unknown KDFs here instead of after the ECDH operation */
+        kdf_type_to_digest_alg(params.kdf)?;
+        kdf_type_is_x963(params.kdf)?;
+    }
+    if params.pSharedData.is_null() && params.ulSharedDataLen != 0 {
+        return Err(CKR_MECHANISM_PARAM_INVALID)?;
+    }
+    Ok(if params.ulSharedDataLen > 0 {
+        Some(bytes_to_vec(
+            params.pSharedData,
+            params.ulSharedDataLen as usize,
+        ))
+    } else {
+        None
+    })
+}
+
+/// Checks that a key type can be used with an ECDH mechanism.
+/// The cofactor mechanism is not defined for Montgomery keys.
+fn check_ecdh_key_type(
+    mech: CK_MECHANISM_TYPE,
+    key_type: CK_KEY_TYPE,
+) -> Result<()> {
+    if key_type != CKK_EC
+        && (key_type != CKK_EC_MONTGOMERY || mech != CKM_ECDH1_DERIVE)
+    {
+        return Err(CKR_KEY_TYPE_INCONSISTENT)?;
+    }
+    Ok(())
+}
+
+/// Runs ECDH between the private key in `pkey` and the peer public
+/// point, applies the KDF from the mechanism parameters and returns
+/// the secret sized for the output key template. This is the common
+/// core of C_DeriveKey, C_EncapsulateKey (ephemeral private key) and
+/// C_DecapsulateKey (ciphertext as peer point).
+#[allow(clippy::too_many_arguments)]
+fn derive_secret(
+    mech: CK_MECHANISM_TYPE,
+    kdf: CK_EC_KDF_TYPE,
+    shared: &Option<Vec<u8>>,
+    key_type: CK_KEY_TYPE,
+    pkey: &mut EvpPkey,
+    public: &[u8],
+    template: &[CK_ATTRIBUTE],
+    factory: &Box<dyn ObjectFactory>,
+) -> Result<SecVec> {
+    check_ecdh_key_type(mech, key_type)?;
+
+    let mut ecdh = EcdhDerive::new(osslctx(), pkey)?;
+    if mech == CKM_ECDH1_COFACTOR_DERIVE {
+        ecdh.set_cofactor_mode(Some(true));
+    }
+
+    /* the raw ECDH results have length of bit field length */
+    let raw_max = (pkey.get_bits()? + 7) / 8;
+
+    let keylen = match template.iter().find(|x| x.type_ == CKA_VALUE_LEN) {
+        Some(a) => {
+            let value_len = usize::try_from(a.to_ulong()?)?;
+            if kdf == CKD_NULL && value_len > raw_max {
+                return Err(CKR_TEMPLATE_INCONSISTENT)?;
+            }
+            value_len
+        }
+        None => {
+            /* X9.63 does not have any maximum size */
+            if kdf != CKD_NULL {
+                return Err(CKR_TEMPLATE_INCONSISTENT)?;
+            }
+            match factory.as_secret_key_factory()?.recommend_key_size(raw_max) {
+                Ok(len) => len,
+                Err(_) => return Err(CKR_TEMPLATE_INCONSISTENT)?,
+            }
+        }
+    };
+
+    let ec_point = {
+        if public.len() > (2 * raw_max) + 1 {
+            /* try to see if it is a DER encoded point */
+            match asn1::parse_single::<&[u8]>(public) {
+                Ok(pt) => Cow::Owned(pt.to_vec()),
+                Err(_) => return Err(CKR_MECHANISM_PARAM_INVALID)?,
+            }
+        } else {
+            Cow::Borrowed(public)
+        }
+    };
+
+    /* A peer point that OpenSSL cannot import (not on the curve,
+     * wrong length, bad compressed encoding) is an invalid public
+     * key, not a device failure */
+    let mut peer = pkey
+        .make_peer(osslctx(), &ec_point)
+        .map_err(|_| CKR_PUBLIC_KEY_INVALID)?;
+
+    let mut secret = SecVec::sized(raw_max);
+    let outlen = ecdh.derive(&mut peer, &mut secret).map_err(|e| {
+        /* A plain ECDH derivation sets no parameters, imports the peer
+         * with the type of the key and has an output buffer of the key
+         * size. With X25519 and X448 the only failure left is the one
+         * of ossl_ecx_compute_key(), which refuses an all zero shared
+         * secret and that is caused only by a low order peer value
+         * (RFC 7748 6.1). */
+        if key_type == CKK_EC_MONTGOMERY && e.kind() == ErrorKind::OsslError {
+            Error::ck_rv(CKR_PUBLIC_KEY_INVALID)
+        } else {
+            Error::from(e)
+        }
+    })?;
+    secret.reduce(outlen)?;
+
+    if kdf == CKD_NULL {
+        if outlen < keylen {
+            return Err(CKR_TEMPLATE_INCONSISTENT)?;
+        }
+        /* We need to take the tail of the raw output */
+        secret.retain_range((outlen - keylen)..)?;
+        Ok(secret)
+    } else {
+        /* Handle KDFs in token as OpenSSL does not support all cases */
+        let digest = kdf_type_to_digest_alg(kdf)?;
+        let mut output = SecVec::sized(keylen);
+
+        if kdf_type_is_x963(kdf)? {
+            let mut kdfop = X963KdfDerive::new(osslctx(), digest)?;
+            kdfop.set_key(&secret);
+            if let Some(ukm) = shared {
+                kdfop.set_info(ukm.as_slice());
+            }
+            kdfop.derive(&mut output)?;
+        } else {
+            let mut kdfop =
+                OneStepKdfDerive::new(osslctx(), None, Some(digest))?;
+            kdfop.set_key(&secret);
+            if let Some(ukm) = shared {
+                kdfop.set_info(ukm.as_slice());
+            }
+            kdfop.derive(&mut output)?;
+        }
+        Ok(output)
+    }
+}
+
+fn public_point(pkey: &EvpPkey) -> Result<Vec<u8>> {
+    match pkey.export_public()? {
+        PkeyData::Ecc(mut e) => match e.pubkey.take() {
+            Some(point) => Ok(point),
+            None => Err(CKR_DEVICE_ERROR)?,
+        },
+        _ => Err(CKR_KEY_TYPE_INCONSISTENT)?,
+    }
+}
+
+/// Encapsulation for CKM_ECDH1_DERIVE / CKM_ECDH1_COFACTOR_DERIVE
+/// (PKCS#11 3.2 sections 6.3.17 and 6.3.18): generate an ephemeral
+/// key pair on the recipient's curve, derive the secret from the
+/// ephemeral private key and the recipient public key, and return
+/// the ephemeral public point as the ciphertext. The point uses the
+/// raw encoding a C_DeriveKey peer point uses (uncompressed for
+/// Weierstrass curves, little endian for Montgomery curves).
+pub fn encapsulate(
+    mech: CK_MECHANISM_TYPE,
+    params: CK_ECDH1_DERIVE_PARAMS,
+    key: &Object,
+    template: &[CK_ATTRIBUTE],
+    factory: &Box<dyn ObjectFactory>,
+) -> Result<(SecVec, Vec<u8>)> {
+    let shared = shared_data_from_params(&params)?;
+    if !params.pPublicData.is_null() || params.ulPublicDataLen != 0 {
+        return Err(CKR_MECHANISM_PARAM_INVALID)?;
+    }
+    let key_type = key.get_attr_as_ulong(CKA_KEY_TYPE)?;
+    check_ecdh_key_type(mech, key_type)?;
+
+    let recipient = pubkey_from_object(key)?;
+    let recipient_point = public_point(&recipient)?;
+    let mut ephemeral = EvpPkey::generate(osslctx(), recipient.get_type()?)?;
+    let ciphertext = public_point(&ephemeral)?;
+    let secret = derive_secret(
+        mech,
+        params.kdf,
+        &shared,
+        key_type,
+        &mut ephemeral,
+        &recipient_point,
+        template,
+        factory,
+    )?;
+    Ok((secret, ciphertext))
+}
+
+/// Decapsulation for CKM_ECDH1_DERIVE / CKM_ECDH1_COFACTOR_DERIVE:
+/// the ciphertext is the ephemeral public point, so this is the
+/// ECDH derivation between the private key and that point.
+pub fn decapsulate(
+    mech: CK_MECHANISM_TYPE,
+    params: CK_ECDH1_DERIVE_PARAMS,
+    key: &Object,
+    ciphertext: &[u8],
+    template: &[CK_ATTRIBUTE],
+    factory: &Box<dyn ObjectFactory>,
+) -> Result<SecVec> {
+    let shared = shared_data_from_params(&params)?;
+    if !params.pPublicData.is_null() || params.ulPublicDataLen != 0 {
+        return Err(CKR_MECHANISM_PARAM_INVALID)?;
+    }
+    if ciphertext.is_empty() {
+        return Err(CKR_WRAPPED_KEY_LEN_RANGE)?;
+    }
+    let key_type = key.get_attr_as_ulong(CKA_KEY_TYPE)?;
+    check_ecdh_key_type(mech, key_type)?;
+    let mut pkey = privkey_from_object(key)?;
+    derive_secret(
+        mech, params.kdf, &shared, key_type, &mut pkey, ciphertext, template,
+        factory,
+    )
+}
+
 /// Represents an active ECDH key derivation operation.
 #[derive(Debug)]
 pub struct ECDHOperation {
@@ -79,27 +312,12 @@ impl ECDHOperation {
         mechanism: CK_MECHANISM_TYPE,
         params: CK_ECDH1_DERIVE_PARAMS,
     ) -> Result<ECDHOperation> {
-        if params.kdf == CKD_NULL {
-            if params.pSharedData != std::ptr::null_mut()
-                || params.ulSharedDataLen != 0
-            {
-                return Err(CKR_MECHANISM_PARAM_INVALID)?;
-            }
-        }
+        let shared = shared_data_from_params(&params)?;
         if params.pPublicData == std::ptr::null_mut()
             || params.ulPublicDataLen == 0
         {
             return Err(CKR_MECHANISM_PARAM_INVALID)?;
         }
-        let shared =
-            if !params.pSharedData.is_null() || params.ulSharedDataLen > 0 {
-                Some(bytes_to_vec(
-                    params.pSharedData,
-                    params.ulSharedDataLen as usize,
-                ))
-            } else {
-                None
-            };
 
         Ok(ECDHOperation {
             state: OpIntState::Initialized,
@@ -145,116 +363,24 @@ impl Derive for ECDHOperation {
         self.state = OpIntState::Finalized;
 
         /* privkey_from_object() imports any private key OpenSSL knows,
-         * including Ed25519 and RSA keys that cannot derive. The cofactor
-         * mechanism is not defined for Montgomery keys. */
+         * including Ed25519 and RSA keys that cannot derive */
         let key_type = key.get_attr_as_ulong(CKA_KEY_TYPE)?;
-        if key_type != CKK_EC
-            && (key_type != CKK_EC_MONTGOMERY || self.mech != CKM_ECDH1_DERIVE)
-        {
-            return Err(CKR_KEY_TYPE_INCONSISTENT)?;
-        }
-
-        let mut pkey = privkey_from_object(key)?;
-        let mut ecdh = EcdhDerive::new(osslctx(), &mut pkey)?;
-
-        if self.mech == CKM_ECDH1_COFACTOR_DERIVE {
-            ecdh.set_cofactor_mode(Some(true));
-        }
+        check_ecdh_key_type(self.mech, key_type)?;
 
         let factory =
             objfactories.get_obj_factory_from_key_template(template)?;
-
-        /* the raw ECDH results have length of bit field length */
-        let raw_max = (pkey.get_bits()? + 7) / 8;
-
-        let keylen = match template.iter().find(|x| x.type_ == CKA_VALUE_LEN) {
-            Some(a) => {
-                let value_len = usize::try_from(a.to_ulong()?)?;
-                if self.kdf == CKD_NULL && value_len > raw_max {
-                    return Err(CKR_TEMPLATE_INCONSISTENT)?;
-                }
-                value_len
-            }
-            None => {
-                /* X9.63 does not have any maximum size */
-                if self.kdf != CKD_NULL {
-                    return Err(CKR_TEMPLATE_INCONSISTENT)?;
-                }
-                match factory
-                    .as_secret_key_factory()?
-                    .recommend_key_size(raw_max)
-                {
-                    Ok(len) => len,
-                    Err(_) => return Err(CKR_TEMPLATE_INCONSISTENT)?,
-                }
-            }
-        };
-
-        let ec_point = {
-            if self.public.len() > (2 * raw_max) + 1 {
-                /* try to see if it is a DER encoded point */
-                match asn1::parse_single::<&[u8]>(self.public.as_slice()) {
-                    Ok(pt) => Cow::Owned(pt.to_vec()),
-                    Err(_) => return Err(CKR_MECHANISM_PARAM_INVALID)?,
-                }
-            } else {
-                Cow::Borrowed(&self.public)
-            }
-        };
-
-        /* A peer point that OpenSSL cannot import (not on the curve,
-         * wrong length, bad compressed encoding) is an invalid public
-         * key, not a device failure */
-        let mut peer = pkey
-            .make_peer(osslctx(), &ec_point)
-            .map_err(|_| CKR_PUBLIC_KEY_INVALID)?;
-
-        let mut secret = SecVec::sized(raw_max);
-        let outlen = ecdh.derive(&mut peer, &mut secret).map_err(|e| {
-            /* A plain ECDH derivation sets no parameters, imports the peer
-             * with the type of the key and has an output buffer of the key
-             * size. With X25519 and X448 the only failure left is the one
-             * of ossl_ecx_compute_key(), which refuses an all zero shared
-             * secret and that is caused only by a low order peer value
-             * (RFC 7748 6.1). */
-            if key_type == CKK_EC_MONTGOMERY && e.kind() == ErrorKind::OsslError
-            {
-                Error::ck_rv(CKR_PUBLIC_KEY_INVALID)
-            } else {
-                Error::from(e)
-            }
-        })?;
-        secret.reduce(outlen)?;
-
-        if self.kdf == CKD_NULL {
-            if outlen < keylen {
-                return Err(CKR_TEMPLATE_INCONSISTENT)?;
-            }
-            /* We need to take the tail of the raw output */
-            secret.retain_range((outlen - keylen)..)?;
-        } else {
-            /* Handle KDFs in token as OpenSSL does not support all cases */
-            let digest = kdf_type_to_digest_alg(self.kdf)?;
-            let mut output = SecVec::sized(keylen);
-
-            if kdf_type_is_x963(self.kdf)? {
-                let mut kdf = X963KdfDerive::new(osslctx(), digest)?;
-                kdf.set_key(&secret);
-                if let Some(ukm) = &self.shared {
-                    kdf.set_info(ukm.as_slice());
-                }
-                kdf.derive(&mut output)?;
-            } else {
-                let mut kdf =
-                    OneStepKdfDerive::new(osslctx(), None, Some(digest))?;
-                kdf.set_key(&secret);
-                if let Some(ukm) = &self.shared {
-                    kdf.set_info(ukm.as_slice());
-                }
-                kdf.derive(&mut output)?;
-            }
-            secret = output;
-        }
+        let mut pkey = privkey_from_object(key)?;
+        let secret = derive_secret(
+            self.mech,
+            self.kdf,
+            &self.shared,
+            key_type,
+            &mut pkey,
+            &self.public,
+            template,
+            factory,
+        )?;
+        let keylen = secret.len();
 
         let (mut obj, _) = common_derive_key_object(
             self.mech,

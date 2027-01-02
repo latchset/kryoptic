@@ -330,18 +330,24 @@ const FIPS_CHECKS: FipsChecks = FipsChecks {
                 | CKF_ENCRYPT
                 | CKF_DECRYPT
                 | CKF_WRAP
-                | CKF_UNWRAP,
+                | CKF_UNWRAP
+                | CKF_ENCAPSULATE
+                | CKF_DECAPSULATE,
             sizes: range!(2048, 16384),
         },
         /* Legacy RSA key sizes that allow only a subset of operations */
         FipsKeyType {
             keytype: CKK_RSA,
-            operations: CKF_VERIFY | CKF_DECRYPT | CKF_UNWRAP,
+            operations: CKF_VERIFY | CKF_DECRYPT | CKF_UNWRAP | CKF_DECAPSULATE,
             sizes: step!(1024, 1280, 1536, 1792),
         },
         FipsKeyType {
             keytype: CKK_EC,
-            operations: CKF_SIGN | CKF_VERIFY | CKF_DERIVE,
+            operations: CKF_SIGN
+                | CKF_VERIFY
+                | CKF_DERIVE
+                | CKF_ENCAPSULATE
+                | CKF_DECAPSULATE,
             sizes: step!(256, 384, 521),
         },
         FipsKeyType {
@@ -469,16 +475,32 @@ const FIPS_CHECKS: FipsChecks = FipsChecks {
                 | CKF_ENCRYPT
                 | CKF_DECRYPT
                 | CKF_WRAP
-                | CKF_UNWRAP,
+                | CKF_UNWRAP
+                | CKF_ENCAPSULATE
+                | CKF_DECAPSULATE,
         },
         FipsMechanism {
+            /* Encapsulation/decapsulation are the wrap/unwrap of a
+             * generated secret, so they share the OAEP approval and
+             * the generated key may carry the usual secret-key usage
+             * flags. CKM_RSA_PKCS and CKM_RSA_X_509 encapsulation are
+             * not FIPS approved and stay unlisted. */
             mechanism: CKM_RSA_PKCS_OAEP,
-            operations: CKF_ENCRYPT | CKF_DECRYPT,
+            operations: CKF_ENCRYPT
+                | CKF_DECRYPT
+                | CKF_ENCAPSULATE
+                | CKF_DECAPSULATE,
             restrictions: [
                 restrict!(CKK_RSA, range!(2048, 16384)),
                 restrict!(),
             ],
-            genflags: 0,
+            genflags: CKF_SIGN
+                | CKF_VERIFY
+                | CKF_ENCRYPT
+                | CKF_DECRYPT
+                | CKF_WRAP
+                | CKF_UNWRAP
+                | CKF_DERIVE,
         },
         FipsMechanism {
             mechanism: CKM_SHA1_RSA_PKCS,
@@ -612,7 +634,11 @@ const FIPS_CHECKS: FipsChecks = FipsChecks {
             mechanism: CKM_EC_KEY_PAIR_GEN,
             operations: CKF_GENERATE_KEY_PAIR,
             restrictions: [restrict!(CKK_EC), restrict!()],
-            genflags: CKF_SIGN | CKF_VERIFY | CKF_DERIVE,
+            genflags: CKF_SIGN
+                | CKF_VERIFY
+                | CKF_DERIVE
+                | CKF_ENCAPSULATE
+                | CKF_DECAPSULATE,
         },
         FipsMechanism {
             mechanism: CKM_ECDSA_SHA224,
@@ -664,9 +690,15 @@ const FIPS_CHECKS: FipsChecks = FipsChecks {
         },
         FipsMechanism {
             mechanism: CKM_ECDH1_DERIVE,
-            operations: CKF_DERIVE,
+            operations: CKF_DERIVE | CKF_ENCAPSULATE | CKF_DECAPSULATE,
             restrictions: [restrict!(CKK_EC), restrict!()],
-            genflags: 0,
+            genflags: CKF_SIGN
+                | CKF_VERIFY
+                | CKF_ENCRYPT
+                | CKF_DECRYPT
+                | CKF_WRAP
+                | CKF_UNWRAP
+                | CKF_DERIVE,
         },
         /* EDDSA */
         FipsMechanism {

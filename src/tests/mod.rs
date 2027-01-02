@@ -460,6 +460,8 @@ mod nssdb;
 
 mod combined;
 
+mod encap;
+
 #[cfg(feature = "mlkem")]
 mod mlkem;
 
