@@ -90,6 +90,26 @@ pub(crate) fn bytes_to_slice<'a, T: Byte>(
     }
 }
 
+/// Returns the input of an update that writes output before it has read all
+/// of its input.
+///
+/// PKCS#11 allows the input and the output of an update to be at the same
+/// location. Only in that case the input is copied, into `copy`.
+pub(crate) fn input_apart_from<'a>(
+    input: &'a [u8],
+    output: &[u8],
+    copy: &'a mut SecVec,
+) -> &'a [u8] {
+    let inp = input.as_ptr_range();
+    let out = output.as_ptr_range();
+    if inp.start < out.end && out.start < inp.end {
+        copy.extend_from_slice(input);
+        copy
+    } else {
+        input
+    }
+}
+
 /// Convenience helper to copy a pointer+length obtained via FFI into a
 /// valid Vector of bytes.
 pub fn bytes_to_vec<T>(ptr: *const T, len: usize) -> Vec<u8> {

@@ -10,7 +10,10 @@ use crate::chacha20::*;
 use crate::error;
 use crate::error::Result;
 use crate::mechanism::*;
-use crate::misc::{bytes_to_slice, bytes_to_slice_mut, bytes_to_vec, zeromem};
+use crate::misc::{
+    bytes_to_slice, bytes_to_slice_mut, bytes_to_vec, input_apart_from,
+    zeromem, SecVec,
+};
 use crate::object::Object;
 use crate::ossl::common::osslctx;
 use crate::pkcs11::*;
@@ -571,6 +574,15 @@ impl Decryption for ChaChaOperation {
             /* This is the only, non-fatal error */
             return Err(error::Error::buf_too_small(outlen));
         }
+
+        let mut copy = SecVec::new();
+        let cipher = if self.buffer.len() > 0 {
+            /* the data held back in the buffer is written before the rest
+             * of the input is read */
+            input_apart_from(cipher, plain, &mut copy)
+        } else {
+            cipher
+        };
 
         let ctx = match &mut self.ctx {
             Some(c) => c,

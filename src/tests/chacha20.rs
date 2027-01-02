@@ -253,6 +253,23 @@ fn test_chacha20_poly1305_multipart() {
     recovered.append(&mut ret_or_panic!(decrypt_final(session)));
     assert_eq!(recovered, plaintext);
 
+    /* The output may be written over the input */
+    for parts in [&[5usize, 19, 1, 31][..], &[20][..]] {
+        let ret = fn_encrypt_init(session, &mut mechanism, handle);
+        assert_eq!(ret, CKR_OK);
+        let mut ciphertext =
+            update_in_place(session, fn_encrypt_update, &plaintext, parts);
+        ciphertext.append(&mut ret_or_panic!(encrypt_final(session)));
+        assert_eq!(ciphertext, expected);
+
+        let ret = fn_decrypt_init(session, &mut mechanism, handle);
+        assert_eq!(ret, CKR_OK);
+        let mut recovered =
+            update_in_place(session, fn_decrypt_update, &ciphertext, parts);
+        recovered.append(&mut ret_or_panic!(decrypt_final(session)));
+        assert_eq!(recovered, plaintext);
+    }
+
     /* With an empty plaintext, C_EncryptFinal may directly follow
      * C_EncryptInit and must return just the tag over the AAD */
     let expected = ret_or_panic!(encrypt(session, handle, &[], &mechanism));
