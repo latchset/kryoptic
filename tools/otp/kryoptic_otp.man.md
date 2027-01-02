@@ -43,7 +43,7 @@ It can create and initialize new OTP tokens backed by a PKCS#11 SQLite database,
 :   User/SO PIN. If not provided via command line or the **KRYOPTIC_OTP_PIN** environment variable, the user will be prompted interactively with terminal echo disabled.
 
 **--no-pin**
-:   Creates the token without a PIN (sets PIN to "NOPIN"). This option is only permitted during initial token creation (**-N**) and conflicts with **-p** (**--pin**).
+:   Creates the token without a PIN (sets PIN to "NOPINNOPIN"). This option is only permitted during initial token creation (**-N**) and conflicts with **-p** (**--pin**).
 
 **-s**, **--security-level** _LEVEL_
 :   Security level determining the HMAC digest algorithm and key size:
