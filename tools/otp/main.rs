@@ -26,6 +26,13 @@ macro_rules! make_attribute {
 
 const TOTP_PERIOD: u32 = 30;
 
+/// PIN set on tokens created with `--no-pin`. Must satisfy the
+/// token's minimum PIN length (ulMinPinLen).
+const NO_PIN: &str = "NOPINNOPIN";
+/// PIN set by `--no-pin` before the minimum PIN length was
+/// enforced; still tried on login so existing tokens keep working.
+const LEGACY_NO_PIN: &str = "NOPIN";
+
 #[derive(Copy, Clone, PartialEq, Eq, ValueEnum, Debug)]
 pub enum OtpType {
     #[value(name = "totp", alias = "TOTP")]
@@ -86,7 +93,7 @@ struct Arguments {
     #[arg(short = 'p', long)]
     pin: Option<String>,
 
-    /// Create token without a PIN (sets PIN to "NOPIN")
+    /// Create token without a PIN (sets PIN to "NOPINNOPIN")
     #[arg(long = "no-pin", conflicts_with = "pin", requires = "new_otp")]
     no_pin: bool,
 
@@ -375,7 +382,10 @@ impl Session<'_> {
         if let Ok(pin) = std::env::var("KRYOPTIC_OTP_PIN") {
             return self.fns.login(self.handle, user, &pin);
         }
-        if self.fns.try_login(self.handle, user, "NOPIN").is_ok() {
+        if self.fns.try_login(self.handle, user, NO_PIN).is_ok() {
+            return Ok(());
+        }
+        if self.fns.try_login(self.handle, user, LEGACY_NO_PIN).is_ok() {
             return Ok(());
         }
         let pin = prompt_pin()?;
@@ -510,7 +520,7 @@ fn run_new_otp(
 
     let session = if !is_initialized {
         let pin = if args.no_pin {
-            "NOPIN".to_string()
+            NO_PIN.to_string()
         } else {
             get_pin(args.pin.as_deref())?
         };

@@ -11,6 +11,7 @@ use crate::log_debug;
 use crate::misc::{bytes_to_slice, bytes_to_vec};
 use crate::pkcs11::vendor::KRY_UNSPEC;
 use crate::pkcs11::*;
+use crate::token::check_pin_len;
 use crate::STATE;
 
 #[inline(always)]
@@ -268,6 +269,7 @@ fn init_token(
             CKR_PIN_INCORRECT => Err(CKR_PIN_INCORRECT)?,
             CKR_PIN_INVALID => Err(CKR_PIN_INVALID)?,
             CKR_PIN_EXPIRED => Err(CKR_PIN_EXPIRED)?,
+            CKR_PIN_LEN_RANGE => Err(CKR_PIN_LEN_RANGE)?,
             _ => Err(CKR_GENERAL_ERROR)?,
         },
     }
@@ -352,12 +354,25 @@ fn set_pin(
     let vpin = bytes_to_slice(new_pin as *const u8, new_len as usize);
     let vold = bytes_to_slice(old_pin as *const u8, old_len as usize);
 
-    if vpin.len() == 0 || vold.len() == 0 {
+    if vold.len() == 0 {
         return Err(CKR_PIN_INVALID)?;
     }
 
     let slot_id = session.get_slot_id();
     let mut token = rstate.get_token_from_slot_mut(slot_id)?;
+
+    /* Check the new PIN before logging in with the old one, so a
+     * refused change has no login side effects. Whose PIN is
+     * being changed depends on the login state: the logged in
+     * user's, or the user PIN when logged out (the login below
+     * is always CKU_USER). */
+    let user_type = if token.is_logged_in(CKU_SO) {
+        CKU_SO
+    } else {
+        CKU_USER
+    };
+    check_pin_len(user_type, &vpin)?;
+
     let do_logout = if token.is_logged_in(KRY_UNSPEC) {
         false
     } else {

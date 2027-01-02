@@ -88,13 +88,13 @@ You can use OpenSC's `pkcs11-tool` to initialize a token and set its PIN. Make s
 pkcs11-tool --module /path/to/libkryoptic_pkcs11.so \
     --init-token \
     --label "MyToken" \
-    --so-pin 123456
+    --so-pin 12345678
 
 # Initialize the User PIN
 pkcs11-tool --module /path/to/libkryoptic_pkcs11.so \
     --init-pin \
-    --login --login-type so --so-pin 123456 \
-    --pin 1234
+    --login --login-type so --so-pin 12345678 \
+    --pin 12345678
 ```
 
 ### Using OpenSSL with pkcs11-provider
@@ -146,5 +146,5 @@ openssl x509 -new \
     -subj "/O=My Organization/CN=My Cert/" \
     -days 365 \
     -out cert.crt \
-    -signkey "pkcs11:token=MyToken;object=my-ec-key;type=private?pin-value=1234"
+    -signkey "pkcs11:token=MyToken;object=my-ec-key;type=private?pin-value=12345678"
 ```

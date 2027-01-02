@@ -25,6 +25,36 @@ use crate::pkcs11::*;
 use crate::register_all;
 use crate::storage::*;
 
+/// Minimum SO PIN length in bytes. The SO PIN can reinitialize
+/// the token, so it is held to a stricter minimum than the
+/// user PIN.
+pub(crate) const MIN_SO_PIN_LEN: usize = 8;
+/// Minimum user PIN length in bytes, as reported in
+/// `CK_TOKEN_INFO` (`ulMinPinLen`). Kept at 6 so existing test
+/// programs using 6 character PINs keep working.
+pub(crate) const MIN_USER_PIN_LEN: usize = 6;
+/// Maximum PIN length in bytes, as reported in `CK_TOKEN_INFO`.
+/// Matches the NSS database limit (`SFTK_MAX_PIN`), the most
+/// restrictive storage backend.
+pub(crate) const MAX_PIN_LEN: usize = 500;
+
+/// Checks that a PIN being set for `user_type` is within the
+/// length range for that user: at least `MIN_SO_PIN_LEN` for
+/// the SO PIN and `MIN_USER_PIN_LEN` (the advertised
+/// `ulMinPinLen`) for the user PIN, and at most `MAX_PIN_LEN`
+/// (`ulMaxPinLen`) for both.
+pub(crate) fn check_pin_len(user_type: CK_USER_TYPE, pin: &[u8]) -> Result<()> {
+    let min_len = if user_type == CKU_SO {
+        MIN_SO_PIN_LEN
+    } else {
+        MIN_USER_PIN_LEN
+    };
+    if pin.len() < min_len || pin.len() > MAX_PIN_LEN {
+        return Err(CKR_PIN_LEN_RANGE)?;
+    }
+    Ok(())
+}
+
 /// Holds cached object data: UID, privacy flag, and optional in-memory Object
 /// (present for session and builtin objects, None for persistent token objects).
 #[derive(Debug)]
@@ -246,8 +276,8 @@ impl Token {
                 ulSessionCount: 0,
                 ulMaxRwSessionCount: CK_EFFECTIVELY_INFINITE,
                 ulRwSessionCount: 0,
-                ulMaxPinLen: CK_EFFECTIVELY_INFINITE,
-                ulMinPinLen: 8,
+                ulMaxPinLen: MAX_PIN_LEN as CK_ULONG,
+                ulMinPinLen: MIN_USER_PIN_LEN as CK_ULONG,
                 ulTotalPublicMemory: CK_UNAVAILABLE_INFORMATION,
                 ulFreePublicMemory: CK_UNAVAILABLE_INFORMATION,
                 ulTotalPrivateMemory: CK_UNAVAILABLE_INFORMATION,
@@ -365,6 +395,11 @@ impl Token {
             self.auth_user(CKU_SO, pin, true)?;
         };
 
+        /* Reject an out of range PIN before wiping the token, so a
+         * failed C_InitToken does not destroy the existing data or
+         * leave a half-initialized token behind. */
+        check_pin_len(CKU_SO, pin)?;
+
         self.facilities.objects.clear();
         self.logged = KRY_UNSPEC;
 
@@ -418,6 +453,8 @@ impl Token {
             CKU_SO => CKU_SO,
             _ => return Err(CKR_GENERAL_ERROR)?,
         };
+
+        check_pin_len(utype, pin)?;
 
         if old.len() != 0 {
             self.auth_user(utype, old, true)?;

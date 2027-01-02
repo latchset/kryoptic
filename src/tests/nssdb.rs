@@ -263,7 +263,7 @@ fn test_nssdb_init_token() {
     assert_in!(ret, [CKR_OK, CKR_CRYPTOKI_ALREADY_INITIALIZED]);
 
     /* init once (NSSDB ignores SO pin) */
-    let pin_value = "Unused";
+    let pin_value = "UnusedPIN";
     let ret = fn_init_token(
         testtokn.get_slot(),
         CString::new(pin_value).unwrap().into_raw() as *mut u8,
@@ -465,7 +465,7 @@ fn test_nssdb_init_token_params() {
     assert_in!(ret, [CKR_OK, CKR_CRYPTOKI_ALREADY_INITIALIZED]);
 
     /* init once (NSSDB ignores SO pin) */
-    let pin_value = "Unused";
+    let pin_value = "UnusedPIN";
     let ret = fn_init_token(
         testtokn.get_slot(),
         CString::new(pin_value).unwrap().into_raw() as *mut u8,
