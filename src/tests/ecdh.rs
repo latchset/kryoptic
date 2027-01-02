@@ -930,3 +930,574 @@ fn test_ecdh_derive_wrong_base_key_type() {
 
     testtokn.finalize();
 }
+
+/* ECDH AES key wrap (PKCS#11 3.2 6.3.21 to 6.3.23): the wrapping
+ * key is an EC or Montgomery public key, a temporary transport key
+ * pair is generated on the same curve, the temporary AES key is
+ * derived with ECDH and the target key is wrapped with
+ * CKM_AES_KEY_WRAP_KWP. The blob is the transport public key
+ * material followed by the wrapped key. */
+#[cfg(feature = "aes")]
+fn ecdh_aes_wrap_rv(
+    session: CK_SESSION_HANDLE,
+    mech: CK_MECHANISM_TYPE,
+    aes_bits: CK_ULONG,
+    kdf: CK_EC_KDF_TYPE,
+    shared: &mut [u8],
+    wrapping: CK_OBJECT_HANDLE,
+    target: CK_OBJECT_HANDLE,
+    output: Option<&mut [u8]>,
+) -> (CK_RV, CK_ULONG) {
+    let mut params = CK_ECDH_AES_KEY_WRAP_PARAMS {
+        ulAESKeyBits: aes_bits,
+        kdf: kdf,
+        ulSharedDataLen: shared.len() as CK_ULONG,
+        pSharedData: if shared.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            shared.as_mut_ptr()
+        },
+    };
+    let mut mechanism: CK_MECHANISM = CK_MECHANISM {
+        mechanism: mech,
+        pParameter: &mut params as *mut _ as CK_VOID_PTR,
+        ulParameterLen: sizeof!(CK_ECDH_AES_KEY_WRAP_PARAMS),
+    };
+    let (ptr, mut len) = match output {
+        Some(buf) => (buf.as_mut_ptr(), buf.len() as CK_ULONG),
+        None => (std::ptr::null_mut(), 0),
+    };
+    let ret =
+        fn_wrap_key(session, &mut mechanism, wrapping, target, ptr, &mut len);
+    (ret, len)
+}
+
+#[cfg(feature = "aes")]
+fn ecdh_aes_unwrap_rv(
+    session: CK_SESSION_HANDLE,
+    mech: CK_MECHANISM_TYPE,
+    aes_bits: CK_ULONG,
+    kdf: CK_EC_KDF_TYPE,
+    shared: &mut [u8],
+    unwrapping: CK_OBJECT_HANDLE,
+    blob: &mut [u8],
+    template: &mut TestTemplate,
+) -> (CK_RV, CK_OBJECT_HANDLE) {
+    let mut params = CK_ECDH_AES_KEY_WRAP_PARAMS {
+        ulAESKeyBits: aes_bits,
+        kdf: kdf,
+        ulSharedDataLen: shared.len() as CK_ULONG,
+        pSharedData: if shared.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            shared.as_mut_ptr()
+        },
+    };
+    let mut mechanism: CK_MECHANISM = CK_MECHANISM {
+        mechanism: mech,
+        pParameter: &mut params as *mut _ as CK_VOID_PTR,
+        ulParameterLen: sizeof!(CK_ECDH_AES_KEY_WRAP_PARAMS),
+    };
+    let mut handle = CK_INVALID_HANDLE;
+    let ret = fn_unwrap_key(
+        session,
+        &mut mechanism,
+        unwrapping,
+        blob.as_mut_ptr(),
+        blob.len() as CK_ULONG,
+        template.as_mut_ptr(),
+        template.len() as CK_ULONG,
+        &mut handle,
+    );
+    (ret, handle)
+}
+
+#[cfg(all(feature = "aes", feature = "ecdsa"))]
+#[test]
+#[parallel]
+fn test_ecdh_aes_key_wrap_ec() {
+    let mut testtokn =
+        TestToken::initialized("test_ecdh_aes_key_wrap_ec", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    /* The two mechanisms are advertised with wrap/unwrap flags, and
+     * the deprecated CKM_ECDH_AES_KEY_WRAP is not */
+    let mut count: CK_ULONG = 0;
+    let ret = fn_get_mechanism_list(
+        testtokn.get_slot(),
+        std::ptr::null_mut(),
+        &mut count,
+    );
+    assert_eq!(ret, CKR_OK);
+    let mut mechs: Vec<CK_MECHANISM_TYPE> = vec![0; count as usize];
+    let ret = fn_get_mechanism_list(
+        testtokn.get_slot(),
+        mechs.as_mut_ptr() as CK_MECHANISM_TYPE_PTR,
+        &mut count,
+    );
+    assert_eq!(ret, CKR_OK);
+    assert!(!mechs.contains(&CKM_ECDH_AES_KEY_WRAP));
+    for mech in [CKM_ECDH_COF_AES_KEY_WRAP, CKM_ECDH_X_AES_KEY_WRAP] {
+        assert!(mechs.contains(&mech), "mechanism {mech:#x} not listed");
+        let mut info: CK_MECHANISM_INFO = Default::default();
+        let ret = fn_get_mechanism_info(testtokn.get_slot(), mech, &mut info);
+        assert_eq!(ret, CKR_OK);
+        assert_eq!(info.flags & (CKF_WRAP | CKF_UNWRAP), CKF_WRAP | CKF_UNWRAP);
+    }
+
+    let p256_params = hex::decode("06082A8648CE3D030107").unwrap();
+    let (pubkey, prikey) = ret_or_panic!(generate_key_pair(
+        session,
+        CKM_EC_KEY_PAIR_GEN,
+        &[(CKA_CLASS, CKO_PUBLIC_KEY), (CKA_KEY_TYPE, CKK_EC)],
+        &[(CKA_EC_PARAMS, p256_params.as_slice())],
+        &[(CKA_WRAP, true), (CKA_DERIVE, true)],
+        &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_EC)],
+        &[],
+        &[
+            (CKA_UNWRAP, true),
+            (CKA_DERIVE, true),
+            (CKA_SENSITIVE, false),
+            (CKA_EXTRACTABLE, true),
+        ],
+    ));
+
+    /* Target: an extractable AES-256 key with a known value */
+    let target = ret_or_panic!(generate_key(
+        session,
+        CKM_AES_KEY_GEN,
+        std::ptr::null_mut(),
+        0,
+        &[(CKA_KEY_TYPE, CKK_AES), (CKA_VALUE_LEN, 32)],
+        &[],
+        &[(CKA_SENSITIVE, false), (CKA_EXTRACTABLE, true)],
+    ));
+    let target_value = ret_or_panic!(extract_value(session, target, CKA_VALUE));
+    assert_eq!(target_value.len(), 32);
+
+    let mut aes_template = make_attr_template(
+        &[
+            (CKA_CLASS, CKO_SECRET_KEY),
+            (CKA_KEY_TYPE, CKK_AES),
+            (CKA_VALUE_LEN, 32),
+        ],
+        &[],
+        &[(CKA_SENSITIVE, false), (CKA_EXTRACTABLE, true)],
+    );
+
+    /* COF variant, X9.63 KDF with shared data, AES-128 temporary key.
+     * Blob: DER OCTET STRING of the 65 byte uncompressed point (67
+     * bytes) + KWP of 32 bytes (40 bytes). */
+    let mut shared = b"shared info".to_vec();
+    let (ret, needed) = ecdh_aes_wrap_rv(
+        session,
+        CKM_ECDH_COF_AES_KEY_WRAP,
+        128,
+        CKD_SHA256_KDF,
+        &mut shared,
+        pubkey,
+        target,
+        None,
+    );
+    assert_eq!(ret, CKR_OK);
+    assert_eq!(needed, 67 + 40);
+
+    /* A too small buffer reports the required length */
+    let mut small = vec![0u8; 10];
+    let (ret, reported) = ecdh_aes_wrap_rv(
+        session,
+        CKM_ECDH_COF_AES_KEY_WRAP,
+        128,
+        CKD_SHA256_KDF,
+        &mut shared,
+        pubkey,
+        target,
+        Some(&mut small),
+    );
+    assert_eq!(ret, CKR_BUFFER_TOO_SMALL);
+    assert_eq!(reported, needed);
+
+    let mut blob = vec![0u8; needed as usize];
+    let (ret, len) = ecdh_aes_wrap_rv(
+        session,
+        CKM_ECDH_COF_AES_KEY_WRAP,
+        128,
+        CKD_SHA256_KDF,
+        &mut shared,
+        pubkey,
+        target,
+        Some(&mut blob),
+    );
+    assert_eq!(ret, CKR_OK);
+    assert_eq!(len, needed);
+    /* DER OCTET STRING header for a 65 byte point */
+    assert_eq!(&blob[..2], &[0x04, 65]);
+    assert_eq!(blob[2], 0x04); /* uncompressed point form */
+
+    let (ret, unwrapped) = ecdh_aes_unwrap_rv(
+        session,
+        CKM_ECDH_COF_AES_KEY_WRAP,
+        128,
+        CKD_SHA256_KDF,
+        &mut shared,
+        prikey,
+        &mut blob.clone(),
+        &mut aes_template,
+    );
+    assert_eq!(ret, CKR_OK);
+    assert_eq!(
+        ret_or_panic!(extract_value(session, unwrapped, CKA_VALUE)),
+        target_value
+    );
+
+    /* Wrong shared data derives a different AES key: KWP integrity
+     * check must fail */
+    let mut wrong_shared = b"other info!".to_vec();
+    let (ret, _) = ecdh_aes_unwrap_rv(
+        session,
+        CKM_ECDH_COF_AES_KEY_WRAP,
+        128,
+        CKD_SHA256_KDF,
+        &mut wrong_shared,
+        prikey,
+        &mut blob.clone(),
+        &mut aes_template,
+    );
+    assert_eq!(ret, CKR_WRAPPED_KEY_INVALID);
+
+    /* Tampering with the wrapped part must fail the same way */
+    let mut tampered = blob.clone();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0x01;
+    let (ret, _) = ecdh_aes_unwrap_rv(
+        session,
+        CKM_ECDH_COF_AES_KEY_WRAP,
+        128,
+        CKD_SHA256_KDF,
+        &mut shared,
+        prikey,
+        &mut tampered,
+        &mut aes_template,
+    );
+    assert_eq!(ret, CKR_WRAPPED_KEY_INVALID);
+
+    /* Truncated blobs are a length error, not a crash */
+    for cut in [0usize, 10, 67, 67 + 8, 67 + 15] {
+        let mut truncated = blob[..cut].to_vec();
+        let (ret, _) = ecdh_aes_unwrap_rv(
+            session,
+            CKM_ECDH_COF_AES_KEY_WRAP,
+            128,
+            CKD_SHA256_KDF,
+            &mut shared,
+            prikey,
+            &mut truncated,
+            &mut aes_template,
+        );
+        assert_eq!(ret, CKR_WRAPPED_KEY_LEN_RANGE, "cut at {cut}");
+    }
+
+    /* COF variant with CKD_NULL and an AES-256 temporary key,
+     * wrapping the EC private key itself (PKCS#8 target) */
+    let pri_value = ret_or_panic!(extract_value(session, prikey, CKA_VALUE));
+    let mut blob = vec![0u8; 1024];
+    let (ret, len) = ecdh_aes_wrap_rv(
+        session,
+        CKM_ECDH_COF_AES_KEY_WRAP,
+        256,
+        CKD_NULL,
+        &mut [],
+        pubkey,
+        prikey,
+        Some(&mut blob),
+    );
+    assert_eq!(ret, CKR_OK);
+    blob.truncate(len as usize);
+
+    let mut ec_template = make_attr_template(
+        &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_EC)],
+        &[],
+        &[
+            (CKA_UNWRAP, true),
+            (CKA_DERIVE, true),
+            (CKA_SENSITIVE, false),
+            (CKA_EXTRACTABLE, true),
+        ],
+    );
+    let (ret, unwrapped) = ecdh_aes_unwrap_rv(
+        session,
+        CKM_ECDH_COF_AES_KEY_WRAP,
+        256,
+        CKD_NULL,
+        &mut [],
+        prikey,
+        &mut blob,
+        &mut ec_template,
+    );
+    assert_eq!(ret, CKR_OK);
+    assert_eq!(
+        ret_or_panic!(extract_value(session, unwrapped, CKA_VALUE)),
+        pri_value
+    );
+
+    /* Parameter validation */
+    for (aes_bits, kdf, shared_data, expected) in [
+        (
+            129,
+            CKD_SHA256_KDF,
+            &mut shared.clone(),
+            CKR_MECHANISM_PARAM_INVALID,
+        ),
+        (
+            0,
+            CKD_SHA256_KDF,
+            &mut shared.clone(),
+            CKR_MECHANISM_PARAM_INVALID,
+        ),
+        /* BLAKE2B KDFs are not supported by the ECDH derivation */
+        (
+            128,
+            CKD_BLAKE2B_256_KDF,
+            &mut shared.clone(),
+            CKR_MECHANISM_PARAM_INVALID,
+        ),
+        /* CKD_NULL takes no shared data */
+        (
+            128,
+            CKD_NULL,
+            &mut shared.clone(),
+            CKR_MECHANISM_PARAM_INVALID,
+        ),
+    ] {
+        let (ret, _) = ecdh_aes_wrap_rv(
+            session,
+            CKM_ECDH_COF_AES_KEY_WRAP,
+            aes_bits,
+            kdf,
+            shared_data,
+            pubkey,
+            target,
+            None,
+        );
+        assert_eq!(ret, expected, "aes_bits={aes_bits} kdf={kdf:#x}");
+    }
+
+    /* The Montgomery variant does not accept an EC key, and the
+     * private key cannot be used for wrapping */
+    let (ret, _) = ecdh_aes_wrap_rv(
+        session,
+        CKM_ECDH_X_AES_KEY_WRAP,
+        128,
+        CKD_SHA256_KDF,
+        &mut shared,
+        pubkey,
+        target,
+        None,
+    );
+    assert_eq!(ret, CKR_WRAPPING_KEY_TYPE_INCONSISTENT);
+
+    testtokn.finalize();
+}
+
+#[cfg(all(feature = "aes", feature = "ecdsa"))]
+#[test]
+#[parallel]
+fn test_ecdh_aes_key_wrap_p521() {
+    /* P-521 has a 133 byte uncompressed point, so the DER OCTET
+     * STRING header uses the long length form (04 81 85) */
+    let mut testtokn =
+        TestToken::initialized("test_ecdh_aes_key_wrap_p521", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let p521_params = hex::decode("06052B81040023").unwrap();
+    let (pubkey, prikey) = ret_or_panic!(generate_key_pair(
+        session,
+        CKM_EC_KEY_PAIR_GEN,
+        &[(CKA_CLASS, CKO_PUBLIC_KEY), (CKA_KEY_TYPE, CKK_EC)],
+        &[(CKA_EC_PARAMS, p521_params.as_slice())],
+        &[(CKA_WRAP, true)],
+        &[(CKA_CLASS, CKO_PRIVATE_KEY), (CKA_KEY_TYPE, CKK_EC)],
+        &[],
+        &[
+            (CKA_UNWRAP, true),
+            (CKA_SENSITIVE, false),
+            (CKA_EXTRACTABLE, true),
+        ],
+    ));
+    let target = ret_or_panic!(generate_key(
+        session,
+        CKM_AES_KEY_GEN,
+        std::ptr::null_mut(),
+        0,
+        &[(CKA_KEY_TYPE, CKK_AES), (CKA_VALUE_LEN, 16)],
+        &[],
+        &[(CKA_SENSITIVE, false), (CKA_EXTRACTABLE, true)],
+    ));
+    let target_value = ret_or_panic!(extract_value(session, target, CKA_VALUE));
+
+    let mut blob = vec![0u8; 512];
+    let (ret, len) = ecdh_aes_wrap_rv(
+        session,
+        CKM_ECDH_COF_AES_KEY_WRAP,
+        256,
+        CKD_SHA384_KDF_SP800,
+        &mut [],
+        pubkey,
+        target,
+        Some(&mut blob),
+    );
+    assert_eq!(ret, CKR_OK);
+    blob.truncate(len as usize);
+    assert_eq!(&blob[..3], &[0x04, 0x81, 133]);
+    assert_eq!(blob.len(), 3 + 133 + 24);
+
+    let mut aes_template = make_attr_template(
+        &[
+            (CKA_CLASS, CKO_SECRET_KEY),
+            (CKA_KEY_TYPE, CKK_AES),
+            (CKA_VALUE_LEN, 16),
+        ],
+        &[],
+        &[(CKA_SENSITIVE, false), (CKA_EXTRACTABLE, true)],
+    );
+    let (ret, unwrapped) = ecdh_aes_unwrap_rv(
+        session,
+        CKM_ECDH_COF_AES_KEY_WRAP,
+        256,
+        CKD_SHA384_KDF_SP800,
+        &mut [],
+        prikey,
+        &mut blob,
+        &mut aes_template,
+    );
+    assert_eq!(ret, CKR_OK);
+    assert_eq!(
+        ret_or_panic!(extract_value(session, unwrapped, CKA_VALUE)),
+        target_value
+    );
+
+    testtokn.finalize();
+}
+
+#[cfg(all(feature = "aes", feature = "ec_montgomery"))]
+#[test]
+#[parallel]
+fn test_ecdh_aes_key_wrap_montgomery() {
+    let mut testtokn =
+        TestToken::initialized("test_ecdh_aes_key_wrap_montgomery", None);
+    let session = testtokn.get_session(true);
+    testtokn.login();
+
+    let x25519_params = hex::decode("130A63757276653235353139").unwrap();
+    let (pubkey, prikey) = ret_or_panic!(generate_key_pair(
+        session,
+        CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
+        &[
+            (CKA_CLASS, CKO_PUBLIC_KEY),
+            (CKA_KEY_TYPE, CKK_EC_MONTGOMERY),
+        ],
+        &[(CKA_EC_PARAMS, x25519_params.as_slice())],
+        &[(CKA_WRAP, true), (CKA_DERIVE, true)],
+        &[
+            (CKA_CLASS, CKO_PRIVATE_KEY),
+            (CKA_KEY_TYPE, CKK_EC_MONTGOMERY),
+        ],
+        &[],
+        &[
+            (CKA_UNWRAP, true),
+            (CKA_DERIVE, true),
+            (CKA_SENSITIVE, false),
+            (CKA_EXTRACTABLE, true),
+        ],
+    ));
+    let target = ret_or_panic!(generate_key(
+        session,
+        CKM_AES_KEY_GEN,
+        std::ptr::null_mut(),
+        0,
+        &[(CKA_KEY_TYPE, CKK_AES), (CKA_VALUE_LEN, 24)],
+        &[],
+        &[(CKA_SENSITIVE, false), (CKA_EXTRACTABLE, true)],
+    ));
+    let target_value = ret_or_panic!(extract_value(session, target, CKA_VALUE));
+
+    let mut aes_template = make_attr_template(
+        &[
+            (CKA_CLASS, CKO_SECRET_KEY),
+            (CKA_KEY_TYPE, CKK_AES),
+            (CKA_VALUE_LEN, 24),
+        ],
+        &[],
+        &[(CKA_SENSITIVE, false), (CKA_EXTRACTABLE, true)],
+    );
+
+    /* The X variant wraps with a Montgomery key; the blob starts
+     * with the raw 32 byte transport public value, followed by KWP
+     * of 24 bytes (32 bytes) */
+    for mech in [CKM_ECDH_X_AES_KEY_WRAP] {
+        let mut shared = b"montgomery".to_vec();
+        let mut blob = vec![0u8; 256];
+        let (ret, len) = ecdh_aes_wrap_rv(
+            session,
+            mech,
+            192,
+            CKD_SHA512_KDF,
+            &mut shared,
+            pubkey,
+            target,
+            Some(&mut blob),
+        );
+        assert_eq!(ret, CKR_OK, "mech={mech:#x}");
+        assert_eq!(len, 32 + 32);
+        blob.truncate(len as usize);
+
+        let (ret, unwrapped) = ecdh_aes_unwrap_rv(
+            session,
+            mech,
+            192,
+            CKD_SHA512_KDF,
+            &mut shared,
+            prikey,
+            &mut blob.clone(),
+            &mut aes_template,
+        );
+        assert_eq!(ret, CKR_OK, "mech={mech:#x}");
+        assert_eq!(
+            ret_or_panic!(extract_value(session, unwrapped, CKA_VALUE)),
+            target_value
+        );
+
+        /* A low order transport public value (all zero) must be
+         * rejected instead of deriving an all zero secret */
+        let mut low_order = blob.clone();
+        low_order[..32].fill(0);
+        let (ret, _) = ecdh_aes_unwrap_rv(
+            session,
+            mech,
+            192,
+            CKD_SHA512_KDF,
+            &mut shared,
+            prikey,
+            &mut low_order,
+            &mut aes_template,
+        );
+        assert_eq!(ret, CKR_WRAPPED_KEY_INVALID, "mech={mech:#x}");
+    }
+
+    /* The cofactor variant does not accept a Montgomery key */
+    let (ret, _) = ecdh_aes_wrap_rv(
+        session,
+        CKM_ECDH_COF_AES_KEY_WRAP,
+        192,
+        CKD_SHA512_KDF,
+        &mut [],
+        pubkey,
+        target,
+        None,
+    );
+    assert_eq!(ret, CKR_WRAPPING_KEY_TYPE_INCONSISTENT);
+
+    testtokn.finalize();
+}

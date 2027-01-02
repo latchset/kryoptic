@@ -2,7 +2,7 @@
 // See LICENSE.txt file for terms
 
 //! This module implements the PKCS#11 mechanisms for ECDH (Elliptic Curve
-//! Diffie-Hellman) key derivation.
+//! Diffie-Hellman) key derivation and ECDH AES key wrapping.
 
 use std::fmt::Debug;
 use std::sync::LazyLock;
@@ -11,33 +11,72 @@ use crate::ec::*;
 use crate::error::Result;
 use crate::mechanism::{Derive, Mechanism, Mechanisms};
 use crate::object::ObjectFactories;
+#[cfg(feature = "aes")]
+use crate::object::{Object, ObjectFactory};
 use crate::ossl::ecdh::ECDHOperation;
+#[cfg(feature = "aes")]
+use crate::ossl::ecdh::{ecdh_aes_unwrap, ecdh_aes_wrap};
+
+#[cfg(feature = "aes")]
+const ECDH_MECHS_LEN: usize = 4;
+#[cfg(not(feature = "aes"))]
+const ECDH_MECHS_LEN: usize = 2;
 
 /// Object that holds Mechanisms for ECDH
-static ECDH_MECHS: LazyLock<[Box<dyn Mechanism>; 2]> = LazyLock::new(|| {
-    [
-        Box::new(ECDHMechanism {
-            minfo: MechanismInfo::new(
-                CKM_ECDH1_DERIVE,
-                MIN_EC_SIZE_BITS,
-                MAX_EC_SIZE_BITS,
-                CKF_DERIVE | COMMON_CKF_EC_FLAGS,
-                KeySizeKind::Bits,
-                Some(CKK_EC),
-            ),
-        }),
-        Box::new(ECDHMechanism {
-            minfo: MechanismInfo::new(
-                CKM_ECDH1_COFACTOR_DERIVE,
-                MIN_EC_SIZE_BITS,
-                MAX_EC_SIZE_BITS,
-                CKF_DERIVE | COMMON_CKF_EC_FLAGS,
-                KeySizeKind::Bits,
-                Some(CKK_EC),
-            ),
-        }),
-    ]
-});
+static ECDH_MECHS: LazyLock<[Box<dyn Mechanism>; ECDH_MECHS_LEN]> =
+    LazyLock::new(|| {
+        [
+            Box::new(ECDHMechanism {
+                minfo: MechanismInfo::new(
+                    CKM_ECDH1_DERIVE,
+                    MIN_EC_SIZE_BITS,
+                    MAX_EC_SIZE_BITS,
+                    CKF_DERIVE | COMMON_CKF_EC_FLAGS,
+                    KeySizeKind::Bits,
+                    Some(CKK_EC),
+                ),
+            }),
+            Box::new(ECDHMechanism {
+                minfo: MechanismInfo::new(
+                    CKM_ECDH1_COFACTOR_DERIVE,
+                    MIN_EC_SIZE_BITS,
+                    MAX_EC_SIZE_BITS,
+                    CKF_DERIVE | COMMON_CKF_EC_FLAGS,
+                    KeySizeKind::Bits,
+                    Some(CKK_EC),
+                ),
+            }),
+            /* The ECDH AES key wrap mechanisms need the AES key wrap
+             * (KWP) implementation, so they are only registered when
+             * the aes feature is enabled. The deprecated
+             * CKM_ECDH_AES_KEY_WRAP is not implemented: no application
+             * is known to require it, and the COF variant (for CKK_EC
+             * keys) and the X variant (for CKK_EC_MONTGOMERY keys)
+             * cover the same use. */
+            #[cfg(feature = "aes")]
+            Box::new(ECDHMechanism {
+                minfo: MechanismInfo::new(
+                    CKM_ECDH_COF_AES_KEY_WRAP,
+                    MIN_EC_SIZE_BITS,
+                    MAX_EC_SIZE_BITS,
+                    CKF_WRAP | CKF_UNWRAP | COMMON_CKF_EC_FLAGS,
+                    KeySizeKind::Bits,
+                    Some(CKK_EC),
+                ),
+            }),
+            #[cfg(feature = "aes")]
+            Box::new(ECDHMechanism {
+                minfo: MechanismInfo::new(
+                    CKM_ECDH_X_AES_KEY_WRAP,
+                    MIN_EC_MONTGOMERY_SIZE_BITS,
+                    MAX_EC_MONTGOMERY_SIZE_BITS,
+                    CKF_WRAP | CKF_UNWRAP | COMMON_CKF_EC_FLAGS,
+                    KeySizeKind::Bits,
+                    Some(CKK_EC_MONTGOMERY),
+                ),
+            }),
+        ]
+    });
 
 /// Public entry to register the ECDH Mechanisms
 pub fn register(mechs: &mut Mechanisms, _: &mut ObjectFactories) {
@@ -72,5 +111,51 @@ impl Mechanism for ECDHMechanism {
             _ => return Err(CKR_MECHANISM_INVALID)?,
         };
         Ok(Box::new(kdf))
+    }
+
+    /// Wraps a key with an EC or Montgomery public key using the
+    /// ECDH AES key wrap mechanisms (PKCS#11 3.2 6.3.21 and 6.3.22).
+    ///
+    /// The target key is exported by its factory first, so a private
+    /// key is wrapped as its PKCS#8 PrivateKeyInfo encoding.
+    #[cfg(feature = "aes")]
+    fn wrap_key(
+        &self,
+        mech: &CK_MECHANISM,
+        wrapping_key: &Object,
+        key: &Object,
+        data: &mut [u8],
+        key_template: &Box<dyn ObjectFactory>,
+    ) -> Result<usize> {
+        if self.info().flags & CKF_WRAP != CKF_WRAP {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
+        ecdh_aes_wrap(
+            mech,
+            wrapping_key,
+            key_template.as_key_factory()?.export_for_wrapping(key)?,
+            data,
+        )
+    }
+
+    /// Unwraps a key with an EC or Montgomery private key using the
+    /// ECDH AES key wrap mechanisms (PKCS#11 3.2 6.3.21 and 6.3.22),
+    /// importing the result through the target key factory.
+    #[cfg(feature = "aes")]
+    fn unwrap_key(
+        &self,
+        mech: &CK_MECHANISM,
+        wrapping_key: &Object,
+        data: &[u8],
+        template: &[CK_ATTRIBUTE],
+        key_template: &Box<dyn ObjectFactory>,
+    ) -> Result<Object> {
+        if self.info().flags & CKF_UNWRAP != CKF_UNWRAP {
+            return Err(CKR_MECHANISM_INVALID)?;
+        }
+        let keydata = ecdh_aes_unwrap(mech, wrapping_key, data)?;
+        key_template
+            .as_key_factory()?
+            .import_from_wrapped(keydata, template)
     }
 }
