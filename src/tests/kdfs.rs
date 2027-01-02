@@ -1176,7 +1176,7 @@ fn test_hkdf() {
 }
 
 #[cfg(feature = "pbkdf2")]
-#[cfg(all(not(feature = "fips"), not(feature = "no_sha1")))]
+#[cfg(not(feature = "fips"))]
 #[test]
 #[parallel]
 fn test_pbkdf2() {
@@ -1190,57 +1190,205 @@ fn test_pbkdf2() {
     for test in [
         #[cfg(not(feature = "fips"))]
         #[cfg(feature = "slow")]
+        #[cfg(not(feature = "no_sha1"))]
         (
             "password",
             "salt",
             1,
             hex::decode("0c60c80f961f0e71f3a9b524af6012062fe037a6").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA1,
         ),
         #[cfg(not(feature = "fips"))]
         #[cfg(feature = "slow")]
+        #[cfg(not(feature = "no_sha1"))]
         (
             "password",
             "salt",
             2,
             hex::decode("ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA1,
         ),
         #[cfg(not(feature = "fips"))]
         #[cfg(feature = "slow")]
+        #[cfg(not(feature = "no_sha1"))]
         (
             "password",
             "salt",
             4096,
             hex::decode("4b007901b765489abead49d926f721d065a429c1").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA1,
         ),
         #[cfg(feature = "slow")]
+        #[cfg(not(feature = "no_sha1"))]
         (
             "password",
             "salt",
             16777216,
             hex::decode("eefe3d61cd4da4e4e9945b3d6ba2158c2634e984").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA1,
         ),
         /* the only vector that passes all FIPS size requirements for salt
          * and iteration count */
+        #[cfg(not(feature = "no_sha1"))]
         (
             "passwordPASSWORDpassword",
             "saltSALTsaltSALTsaltSALTsaltSALTsalt",
             4096,
             hex::decode("3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038")
                 .unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA1,
         ),
         #[cfg(not(feature = "fips"))]
+        #[cfg(not(feature = "no_sha1"))]
         (
             "pass\0word",
             "sa\0lt",
             4096,
             hex::decode("56fa6aa75548099dcc37d7f03425e0c3").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA1,
         ),
         #[cfg(not(feature = "fips"))]
+        #[cfg(not(feature = "no_sha1"))]
         (
             "",
             "salt",
             1024,
             hex::decode("372bd05001b6ca2a4668e7f4f219204b").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA1,
+        ),
+        /* PBKDF2 with HMAC-SHA-2 PRFs. These vectors are not copied
+         * from an RFC (RFC 7914's PBKDF2-HMAC-SHA-256 vectors use
+         * password "passwd", not "password"); each value below was
+         * generated with Python's hashlib.pbkdf2_hmac() using
+         * password "password", salt "salt", the iteration count in
+         * the tuple, and dklen equal to the PRF output length, e.g.
+         * hashlib.pbkdf2_hmac("sha256", b"password", b"salt", 1,
+         * dklen=32). */
+        (
+            "password",
+            "salt",
+            1,
+            hex::decode("3c198cbdb9464b7857966bd05b7bc92bc1cc4e6e63155d4e490557fd").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA224,
+        ),
+        (
+            "password",
+            "salt",
+            2,
+            hex::decode("93200ffa96c5776d38fa10abdf8f5bfc0054b9718513df472d2331d2").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA224,
+        ),
+        (
+            "password",
+            "salt",
+            4096,
+            hex::decode("218c453bf90635bd0a21a75d172703ff6108ef603f65bb821aedade1").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA224,
+        ),
+        (
+            "password",
+            "salt",
+            1,
+            hex::decode("120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA256,
+        ),
+        (
+            "password",
+            "salt",
+            2,
+            hex::decode("ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA256,
+        ),
+        (
+            "password",
+            "salt",
+            4096,
+            hex::decode("c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA256,
+        ),
+        (
+            "password",
+            "salt",
+            1,
+            hex::decode("c0e14f06e49e32d73f9f52ddf1d0c5c7191609233631dadd76a567db42b78676b38fc800cc53ddb642f5c74442e62be4").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA384,
+        ),
+        (
+            "password",
+            "salt",
+            2,
+            hex::decode("54f775c6d790f21930459162fc535dbf04a939185127016a04176a0730c6f1f4fb48832ad1261baadd2cedd50814b1c8").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA384,
+        ),
+        (
+            "password",
+            "salt",
+            4096,
+            hex::decode("559726be38db125bc85ed7895f6e3cf574c7a01c080c3447db1e8a76764deb3c307b94853fbe424f6488c5f4f1289626").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA384,
+        ),
+        (
+            "password",
+            "salt",
+            1,
+            hex::decode("867f70cf1ade02cff3752599a3a53dc4af34c7a669815ae5d513554e1c8cf252c02d470a285a0501bad999bfe943c08f050235d7d68b1da55e63f73b60a57fce").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA512,
+        ),
+        (
+            "password",
+            "salt",
+            2,
+            hex::decode("e1d9c16aa681708a45f5c7c4e215ceb66e011a2e9f0040713f18aefdb866d53cf76cab2868a39b9f7840edce4fef5a82be67335c77a6068e04112754f27ccf4e").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA512,
+        ),
+        (
+            "password",
+            "salt",
+            4096,
+            hex::decode("d197b1b33db0143e018b12f3d1d1479e6cdebdcc97c5c0f87f6902e072f457b5143f30602641b3d55cd335988cb36b84376060ecd532e039b742a239434af2d5").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA512,
+        ),
+        (
+            "password",
+            "salt",
+            1,
+            hex::decode("b34ab626276a61ce19d2ecb4c7e15f8198a2989abd74ade61cd6b117").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA512_224,
+        ),
+        (
+            "password",
+            "salt",
+            2,
+            hex::decode("b8878ac5e4509c165c1b508961fa3c3afcef3f37b7b081874e718d8d").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA512_224,
+        ),
+        (
+            "password",
+            "salt",
+            4096,
+            hex::decode("ed54af699cc307e08965098bda5ff4e41ea1931f46da771c1ea9128e").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA512_224,
+        ),
+        (
+            "password",
+            "salt",
+            1,
+            hex::decode("4b6a63117d3ec0032624616082c1c1912f56fa5f0c1f94574d515e20e5ddd74a").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA512_256,
+        ),
+        (
+            "password",
+            "salt",
+            2,
+            hex::decode("fcfd108c99cc888ec0af9f184885aff5f02d19a956afad9ccea4d56a482b851b").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA512_256,
+        ),
+        (
+            "password",
+            "salt",
+            4096,
+            hex::decode("f2fbe5f8ec3618bb145279a8c6a8dfa476c282a3ed53d8c257d51ce021d3877d").unwrap(),
+            CKP_PKCS5_PBKD2_HMAC_SHA512_256,
         ),
     ] {
         let params = CK_PKCS5_PBKD2_PARAMS2 {
@@ -1248,7 +1396,7 @@ fn test_pbkdf2() {
             pSaltSourceData: void_ptr!(test.1.as_ptr()),
             ulSaltSourceDataLen: test.1.len() as CK_ULONG,
             iterations: test.2,
-            prf: CKP_PKCS5_PBKD2_HMAC_SHA1,
+            prf: test.4,
             pPrfData: std::ptr::null_mut(),
             ulPrfDataLen: 0,
             pPassword: test.0.as_ptr() as *const _ as *mut _,
